@@ -8,6 +8,7 @@
 
 #define ALIGN_UP(p, align) (void*)(((uintptr_t)(p) + ((uintptr_t)align) - 1) & ~(((uintptr_t)align) - 1))
 #define ALIGN_DOWN(p, align) (void*)((uintptr_t)(p) & ~((align)-1))
+#define countof(A) (sizeof(A)/sizeof(*(A)))
 
 static void UIR_check_tiles_fit(UIR *uir) {
     uint32_t required_tile_count = uir->width_in_tiles * uir->height_in_tiles;
@@ -102,7 +103,7 @@ UIR *UIR_new(
     uir->tile_info = (UIR_TileInfo*)memory_left;
     memory_left += sizeof(UIR_TileInfo) * (size_t)uir->tile_count;
     uir->tiles = (UIR_Tile*)memory_left;
-    
+
     // ---------------------------
     // resize
 
@@ -174,7 +175,7 @@ static inline float UIR_circle(
 }
 
 // Performs integer premultiplied blending
-static inline void UIR_blend_i(
+static inline void UIR_blend(
     RGBA *dst,
     RGBA c,
     uint8_t c_alpha
@@ -204,7 +205,6 @@ static inline void UIR_blend_i(
     c_a2 = (c_a2 << 8) + c_a2;
 
     // dst = c * c_alpha + dst * (1 - c.a * c_alpha)
-    // Note that this is not entirely correct...
     uint32_t dst_factor = (0xFFFFFFFF - (c_a * c_a2)) >> 16;
     dst_r = ((c_r * c_a2) + (dst_r * dst_factor)) >> 24;
     dst_g = ((c_g * c_a2) + (dst_g * dst_factor)) >> 24;
@@ -217,37 +217,62 @@ static inline void UIR_blend_i(
     dst->a = (uint8_t)dst_a;
 }
 
-// Performs premultiplied blending
-static inline void UIR_blend(
-    RGBA *dst,
-    RGBA c,
-    float c_alpha
-) {
-    float r255 = 0.00392156862745098f;
-    float dst_factor = 1.f - (float)c.a * r255 * c_alpha;
-
-    dst->r = (uint8_t)((float)c.r * c_alpha + (float)dst->r * dst_factor);
-    dst->g = (uint8_t)((float)c.g * c_alpha + (float)dst->g * dst_factor);
-    dst->b = (uint8_t)((float)c.b * c_alpha + (float)dst->b * dst_factor);
-    dst->a = (uint8_t)((float)c.a * c_alpha + (float)dst->a * dst_factor);
-}
-
-// Performs 2 consecutive premultiplied blends
+// Performs 2 consecutive integer premultiplied blends
 static inline void UIR_blend2(
     RGBA *dst,
     RGBA c1,
     RGBA c2,
-    float c1_alpha,
-    float c2_alpha
+    uint8_t c1_alpha,
+    uint8_t c2_alpha
 ) {
-    float r255 = 0.00392156862745098f;
-    float dst_factor_1 = 1.f - (float)c1.a * r255 * c1_alpha;
-    float dst_factor_2 = 1.f - (float)c2.a * r255 * c2_alpha;
+    // scale dst from 0..0xff -> 0..0xffff
+    uint32_t dst_r = dst->r;
+    uint32_t dst_g = dst->g;
+    uint32_t dst_b = dst->b;
+    uint32_t dst_a = dst->a;
+    dst_r = (dst_r << 8) + dst_r;
+    dst_g = (dst_g << 8) + dst_g;
+    dst_b = (dst_b << 8) + dst_b;
+    dst_a = (dst_a << 8) + dst_a;
 
-    dst->r = (uint8_t)((float)c2.r * c2_alpha + ((float)c1.r * c1_alpha + (float)dst->r * dst_factor_1) * dst_factor_2);
-    dst->g = (uint8_t)((float)c2.g * c2_alpha + ((float)c1.g * c1_alpha + (float)dst->g * dst_factor_1) * dst_factor_2);
-    dst->b = (uint8_t)((float)c2.b * c2_alpha + ((float)c1.b * c1_alpha + (float)dst->b * dst_factor_1) * dst_factor_2);
-    dst->a = (uint8_t)((float)c2.a * c2_alpha + ((float)c1.a * c1_alpha + (float)dst->a * dst_factor_1) * dst_factor_2);
+    // scale c1 from 0..0xff -> 0..0xffff
+    uint32_t c1_r = c1.r;
+    uint32_t c1_g = c1.g;
+    uint32_t c1_b = c1.b;
+    uint32_t c1_a = c1.a;
+    c1_r = (c1_r << 8) + c1_r;
+    c1_g = (c1_g << 8) + c1_g;
+    c1_b = (c1_b << 8) + c1_b;
+    c1_a = (c1_a << 8) + c1_a;
+    
+    // scale c2 from 0..0xff -> 0..0xffff
+    uint32_t c2_r = c2.r;
+    uint32_t c2_g = c2.g;
+    uint32_t c2_b = c2.b;
+    uint32_t c2_a = c2.a;
+    c2_r = (c2_r << 8) + c2_r;
+    c2_g = (c2_g << 8) + c2_g;
+    c2_b = (c2_b << 8) + c2_b;
+    c2_a = (c2_a << 8) + c2_a;
+    
+    // scale c1_alpha and c2_alpha from 0..0xff -> 0..0xffff
+    uint32_t c1_a2 = c1_alpha;
+    uint32_t c2_a2 = c2_alpha;
+    c1_a2 = (c1_a2 << 8) + c1_a2;
+    c2_a2 = (c2_a2 << 8) + c2_a2;
+    
+    uint32_t dst_factor_1 = (0xFFFFFFFF - (c1_a * c1_a2)) >> 16;
+    uint32_t dst_factor_2 = (0xFFFFFFFF - (c2_a * c2_a2)) >> 16;
+    
+    dst_r = ((c2_r * c2_a2) + ((c1_r * c1_alpha + dst_r * dst_factor_1) >> 16) * dst_factor_2) >> 24;
+    dst_g = ((c2_g * c2_a2) + ((c1_g * c1_alpha + dst_g * dst_factor_1) >> 16) * dst_factor_2) >> 24;
+    dst_b = ((c2_b * c2_a2) + ((c1_b * c1_alpha + dst_b * dst_factor_1) >> 16) * dst_factor_2) >> 24;
+    dst_a = ((c2_a * c2_a2) + ((c1_a * c1_alpha + dst_a * dst_factor_1) >> 16) * dst_factor_2) >> 24;
+    
+    dst->r = (uint8_t)dst_r;
+    dst->g = (uint8_t)dst_g;
+    dst->b = (uint8_t)dst_b;
+    dst->a = (uint8_t)dst_a;
 }
 
 static inline void UIR_pick_colour(
@@ -260,7 +285,7 @@ static inline void UIR_pick_colour(
     // https://www.desmos.com/calculator/hpskoyrzwl 
     float outline_factor = UIR_clamp(outline_radius - UIR_abs(r + outline_radius), 0, 1);
     float fill_factor = UIR_clamp(UIR_min(1, outline_radius) - outline_radius * 2.f - r, 0, 1);
-    UIR_blend2(dst, outline, fill, outline_factor, fill_factor);
+    UIR_blend2(dst, outline, fill, (uint8_t)(255.f * outline_factor), (uint8_t)(255.f * fill_factor));
 }
 
 static void UIR_tile_draw_cmd(
@@ -316,80 +341,40 @@ static void UIR_tile_draw_cmd(
         case UIR_DRAW_IMAGE_A: {
             UIR_DrawCmd_Image *image = &cmd->image;
             
-            if (image->scale == 1.f) {
-                uint32_t image_rect_x0 = (uint32_t)image->rect.x0;
-                uint32_t image_rect_y0 = (uint32_t)image->rect.y0;
-                uint32_t image_rect_x1 = (uint32_t)image->rect.x1;
-                uint32_t image_rect_y1 = (uint32_t)image->rect.y1;
+            float x0 = UIR_max(image->rect.x0, rect->x0);
+            float y0 = UIR_max(image->rect.y0, rect->y0);
+            float x1 = UIR_min(image->rect.x1, rect->x1);
+            float y1 = UIR_min(image->rect.y1, rect->y1);
+            
+            float w = x1 - x0;
+            float h = y1 - y0;
+            
+            uint32_t tile_x_start = (uint32_t)(x0 - rect->x0);
+            uint32_t tile_y = (uint32_t)(y0 - rect->y0);
+            
+            float image_x_start = x0 - image->rect.x0;
+            float image_y_start = y0 - image->rect.y0;
 
-                uint32_t rect_x0 = (uint32_t)rect->x0;
-                uint32_t rect_y0 = (uint32_t)rect->y0;
-                uint32_t rect_x1 = (uint32_t)rect->x1;
-                uint32_t rect_y1 = (uint32_t)rect->y1;
-                
-                uint32_t x0 = image_rect_x0 > rect_x0 ? image_rect_x0 : rect_x0;
-                uint32_t y0 = image_rect_y0 > rect_y0 ? image_rect_y0 : rect_y0;
-                uint32_t x1 = image_rect_x1 < rect_x1 ? image_rect_x1 : rect_x1;
-                uint32_t y1 = image_rect_y1 < rect_y1 ? image_rect_y1 : rect_y1;
-                
-                uint32_t w = x1 - x0;
-                uint32_t h = y1 - y0;
-                
-                uint32_t tile_x_start = x0 - rect_x0;
-                uint32_t tile_y_start = y0 - rect_y0;
-                uint32_t image_x_start = x0 - image_rect_x0;
-                uint32_t image_y_start = y0 - image_rect_y0;
+            float recip_scale = 1.f / image->scale;
 
-                for (uint32_t y = 0; y < h; ++y) {
-                    for (uint32_t x = 0; x < w; ++x) {
-                        uint32_t tile_x = tile_x_start + x;
-                        uint32_t tile_y = tile_y_start + y;
+            for (float y = 0; y < h; y += 1.f) {
+                uint32_t tile_x = tile_x_start;
 
-                        uint32_t image_x = image_x_start + x;
-                        uint32_t image_y = image_y_start + y;
-                        
-    float r255 = 0.00392156862745098f;
-                        float alpha = (float)image->data[image_y * image->data_stride + image_x] * r255;
-                        UIR_blend(&tile[tile_y*UIR_TILE_SIZE + tile_x], image->tint_colour, alpha);
-                    }
+                for (float x = 0; x < w; x += 1.f) {
+                    float image_x = (image_x_start + x) * recip_scale;
+                    float image_y = (image_y_start + y) * recip_scale;
+                    
+                    uint32_t image_xi = (uint32_t)image_x;
+                    uint32_t image_yi = (uint32_t)image_y;
+                    uint32_t image_i = image_yi * image->data_stride + image_xi;
+
+                    uint8_t alpha = image->data[image_i];
+                    UIR_blend(&tile[tile_y*UIR_TILE_SIZE + tile_x], image->tint_colour, alpha);
+
+                    tile_x++;
                 }
-            } else {
-                float x0 = UIR_max(image->rect.x0, rect->x0);
-                float y0 = UIR_max(image->rect.y0, rect->y0);
-                float x1 = UIR_min(image->rect.x1, rect->x1);
-                float y1 = UIR_min(image->rect.y1, rect->y1);
-                
-                float w = x1 - x0;
-                float h = y1 - y0;
-                
-                uint32_t tile_x_start = (uint32_t)(x0 - rect->x0);
-                uint32_t tile_y = (uint32_t)(y0 - rect->y0);
-                
-                float image_x_start = x0 - image->rect.x0;
-                float image_y_start = y0 - image->rect.y0;
-    
-                float recip_scale = 1.f / image->scale;
-    
-                for (float y = 0; y < h; y += 1.f) {
-                    uint32_t tile_x = tile_x_start;
-    
-                    for (float x = 0; x < w; x += 1.f) {
-                        float image_x = (image_x_start + x) * recip_scale;
-                        float image_y = (image_y_start + y) * recip_scale;
-                        
-                        uint32_t image_xi = (uint32_t)image_x;
-                        uint32_t image_yi = (uint32_t)image_y;
-                        uint32_t image_i = image_yi * image->data_stride + image_xi;
-    
-                        uint8_t alpha = image->data[image_i];
-                        float r255 = 0.00392156862745098f;
-                        UIR_blend(&tile[tile_y*UIR_TILE_SIZE + tile_x], image->tint_colour, (float)alpha * r255);
-    
-                        tile_x++;
-                    }
-    
-                    tile_y++;
-                }
+
+                tile_y++;
             }
         } break;
         case UIR_DRAW_IMAGE_RGBA: {
@@ -426,8 +411,8 @@ static void UIR_tile_draw_cmd(
                         &tile[tile_y*UIR_TILE_SIZE + tile_x],
                         *(RGBA*)&image->data[image_i],
                         image->tint_colour,
-                        1.f,
-                        1.f
+                        0xff,
+                        0xff
                     );
 
                     tile_x++;
@@ -515,13 +500,14 @@ static bool UIR_draw_cmd_is_fill(
 
 static void UIR_tile_draw(
     UIR *uir,
+    UIR_TileInfo *info,
     UIR_DrawCmd *draw_cmds,
     uint32_t draw_cmd_count,
     uint32_t tile_x,
     uint32_t tile_y
 ) {
     uint32_t tile_idx = tile_y * uir->width_in_tiles + tile_x;
-    
+
     UIR_Rect tile_rect = {
         .x0 = (float)(tile_x * UIR_TILE_SIZE),
         .y0 = (float)(tile_y * UIR_TILE_SIZE),
@@ -529,16 +515,16 @@ static void UIR_tile_draw(
         .y1 = (float)((tile_y + 1) * UIR_TILE_SIZE),
     };
 
-    UIR_DrawCmd *draw_cmds_start = draw_cmds;
-    UIR_DrawCmd *draw_cmds_end = draw_cmds_start + draw_cmd_count;
+    uint32_t idx_count = info->drawcmd_count < countof(info->drawcmd_idx) ? info->drawcmd_count : countof(info->drawcmd_idx);
 
     // Find clear colour
     RGBA clear_colour = uir->clear_colour;
-    for (; draw_cmds != draw_cmds_end; draw_cmds++) {
+    uint32_t idx_i = 0;
+    for (; idx_i < idx_count; ++idx_i) {
         RGBA fill_colour;
-        if (UIR_draw_cmd_is_fill(&fill_colour, &tile_rect, draw_cmds)) {
-            UIR_blend(&clear_colour, fill_colour, 1.f);
-        } else if (UIR_rect_intersect(&tile_rect, &draw_cmds->common.rect)) {
+        if (UIR_draw_cmd_is_fill(&fill_colour, &tile_rect, &draw_cmds[info->drawcmd_idx[idx_i]])) {
+            UIR_blend(&clear_colour, fill_colour, 0xff);
+        } else {
             break;
         }
     }
@@ -546,10 +532,22 @@ static void UIR_tile_draw(
     // Clear tile
     UIR_fill_tile(uir->tiles[tile_idx], clear_colour);
     
-    // Draw!
-    for (; draw_cmds != draw_cmds_end; draw_cmds++) {
-        if (UIR_rect_intersect(&tile_rect, &draw_cmds->common.rect))
-            UIR_tile_draw_cmd(uir->tiles[tile_idx], &tile_rect, draw_cmds);
+    // Run indexed draw cmds
+    for (; idx_i < idx_count; ++idx_i)
+        UIR_tile_draw_cmd(uir->tiles[tile_idx], &tile_rect, &draw_cmds[info->drawcmd_idx[idx_i]]);
+    
+    // There were more drawcmds in this tile than could fit in the index, we have to loop through the rest
+    if (idx_count < info->drawcmd_count) {
+        UIR_DrawCmd *ex_draw_cmds = &draw_cmds[info->drawcmd_idx[countof(info->drawcmd_idx)-1] + 1];
+        UIR_DrawCmd *draw_cmds_end = ex_draw_cmds + draw_cmd_count;
+
+        for (; ex_draw_cmds != draw_cmds_end; ex_draw_cmds++) {
+            if (UIR_rect_intersect(&tile_rect, &ex_draw_cmds->common.rect)) {
+                UIR_tile_draw_cmd(uir->tiles[tile_idx], &tile_rect, ex_draw_cmds);
+                if (++idx_count == info->drawcmd_count)
+                    break;
+            }
+        }
     }
 }
 
@@ -591,12 +589,16 @@ uint32_t UIR_draw(
     // reset hashes
     
     uint32_t init_hash = UIR_hash((uint8_t*)&uir->clear_colour, sizeof(uir->clear_colour));
-    for (uint32_t y = 0; y < uir->height_in_tiles; ++y)
-        for (uint32_t x = 0; x < uir->width_in_tiles; ++x)
-            uir->tile_info[y*uir->width_in_tiles + x].hash_new = init_hash ^ x ^ (y << 16);
+    for (uint32_t y = 0; y < uir->height_in_tiles; ++y) {
+        for (uint32_t x = 0; x < uir->width_in_tiles; ++x) {
+            UIR_TileInfo *info = &uir->tile_info[y*uir->width_in_tiles + x];
+            info->hash_new = init_hash ^ x ^ (y << 16);
+            info->drawcmd_count = 0;
+        }
+    }
 
     // ------------------------------
-    // hash draw_cmds for tiles
+    // hash draw_cmds for tiles and find first few drawcmd indices
 
     for (uint32_t i = 0; i < draw_cmd_count; ++i) {
         UIR_DrawCmd *cmd = &draw_cmds[i];
@@ -611,8 +613,12 @@ uint32_t UIR_draw(
         
         for (uint32_t y = y0; y < y1; ++y) {
             for (uint32_t x = x0; x < x1; ++x) {
-                uint32_t tile_idx = y * uir->width_in_tiles + x;
-                uir->tile_info[tile_idx].hash_new ^= draw_cmd_hash;
+                UIR_TileInfo *info = &uir->tile_info[y * uir->width_in_tiles + x];
+                info->hash_new ^= draw_cmd_hash;
+
+                uint32_t drawcmd_count = info->drawcmd_count++;
+                if (drawcmd_count < countof(info->drawcmd_idx))
+                    info->drawcmd_idx[drawcmd_count] = i;
             }
         }
     }
@@ -632,7 +638,7 @@ uint32_t UIR_draw(
             if (tile_info->hash_old != tile_info->hash_new) {
                 redrawn++;
                 tile_info->hash_old = tile_info->hash_new;
-                UIR_tile_draw(uir, draw_cmds, draw_cmd_count, x, y);
+                UIR_tile_draw(uir, tile_info, draw_cmds, draw_cmd_count, x, y);
             }
         }
     }
@@ -709,3 +715,4 @@ void UIR_write_buffer_rgba(
         }
     }
 }
+
