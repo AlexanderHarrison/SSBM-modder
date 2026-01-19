@@ -1,0 +1,1039 @@
+#include <unistd.h>
+#include <pthread.h>
+#include <errno.h>
+
+#include "../vendor/RGFW.h"
+#include "../vendor/stb_truetype.h"
+#include "../vendor/nfd.h"
+#include "uir.h"
+#include "dat.h"
+
+#define ERR(...) fprintf(stderr, __VA_ARGS__)
+#define PAD_IN 2.f
+
+#define countof(A) (sizeof(A)/sizeof(*(A)))
+typedef uint8_t U8;
+typedef uint16_t U16;
+typedef uint32_t U32;
+typedef uint64_t U64;
+typedef int8_t I8;
+typedef int16_t I16;
+typedef int32_t I32;
+typedef int64_t I64;
+typedef float F32;
+typedef double F64;
+
+#define Key_A (1ull << 1)
+#define Key_B (1ull << 2)
+#define Key_C (1ull << 3)
+#define Key_D (1ull << 4)
+#define Key_E (1ull << 5)
+#define Key_F (1ull << 6)
+#define Key_G (1ull << 7)
+#define Key_H (1ull << 8)
+#define Key_I (1ull << 9)
+#define Key_J (1ull << 10)
+#define Key_K (1ull << 11)
+#define Key_L (1ull << 12)
+#define Key_M (1ull << 13)
+#define Key_N (1ull << 14)
+#define Key_O (1ull << 15)
+#define Key_P (1ull << 16)
+#define Key_Q (1ull << 17)
+#define Key_R (1ull << 18)
+#define Key_S (1ull << 19)
+#define Key_T (1ull << 20)
+#define Key_U (1ull << 21)
+#define Key_V (1ull << 22)
+#define Key_W (1ull << 23)
+#define Key_X (1ull << 24)
+#define Key_Y (1ull << 25)
+#define Key_Z (1ull << 26)
+#define Key_1 (1ull << 27)
+#define Key_2 (1ull << 28)
+#define Key_3 (1ull << 29)
+#define Key_4 (1ull << 30)
+#define Key_5 (1ull << 31)
+#define Key_6 (1ull << 32)
+#define Key_7 (1ull << 33)
+#define Key_8 (1ull << 34)
+#define Key_9 (1ull << 35)
+#define Key_0 (1ull << 36)
+#define Key_Enter (1ull << 37)
+#define Key_Escape (1ull << 38)
+#define Key_Backspace (1ull << 39)
+#define Key_Tab (1ull << 40)
+#define Key_Space (1ull << 41)
+#define Key_Minus (1ull << 42)
+#define Key_Equals (1ull << 43)
+#define Key_LeftBracket (1ull << 44)
+#define Key_RightBracket (1ull << 45)
+#define Key_Backslash (1ull << 46)
+#define Key_Semicolon (1ull << 47)
+#define Key_Apostrophe (1ull << 48)
+#define Key_Grave (1ull << 49)
+#define Key_Comma (1ull << 50)
+#define Key_Period (1ull << 51)
+#define Key_Slash (1ull << 52)
+#define Key_Ctrl (1ull << 53)
+#define Key_Shift (1ull << 54)
+#define Key_Alt (1ull << 55)
+
+#define MouseButton_L (1u << 0)
+#define MouseButton_M (1u << 1)
+#define MouseButton_R (1u << 2)
+
+typedef stbtt_packedchar FontSize;
+
+typedef struct Ctx {
+    // ----------------------
+    // Read/Write
+
+    bool running;
+    RGFW_mouseIcons cursor_icon;
+    U32 flags;
+
+    UIR_DrawCmd *drawcmds;
+    U32 drawcmd_count;
+
+    RGBA colour_bg;
+    RGBA colour_bg_l;
+    RGBA colour_mid_d;
+    RGBA colour_mid_l;
+    RGBA colour_fg;
+    RGBA colour_red;
+    RGBA colour_blue;
+    RGBA colour_green;
+    RGBA colour_yellow;
+    
+    // ----------------------
+    // Read Only
+
+    F32 window_w, window_h;
+    F32 mouse_x, mouse_y;
+    
+    U32 mouse_pressed;
+    U32 mouse_down;
+    F32 mouse_scroll;
+    U64 key_pressed;
+    U64 key_down;
+
+    U8 raw_key_presses[7];
+    U8 raw_key_press_count;
+
+    UIR *uir;
+    
+    unsigned char *font_bitmap;
+    FontSize *font_large;
+    FontSize *font_small;
+    
+    RGFW_window* win;
+    RGFW_monitor mon;
+    RGFW_surface* surface;
+    U8 *surface_buffer;
+
+    RGFW_mouseIcons cursor_icon_prev;
+} Ctx;
+
+#define TEXT(s) (Text) { .ptr = s, .len = sizeof(s)-1 }
+
+// TODO: is this really necessary? When in Rome...
+typedef struct Text {
+    const char *ptr;
+    size_t len;
+} Text;
+
+// ---------------------------
+// UI stuff
+
+#define FONT_BITMAP_SIZE 512
+
+static inline UIR_Rect rect_split_u(UIR_Rect *r, F32 size, F32 padding) {
+    UIR_Rect out = { r->x0, r->y0, r->x1, r->y0 + size };
+    r->y0 += size + padding;
+    return out;
+}
+
+static inline UIR_Rect rect_split_d(UIR_Rect *r, F32 size, F32 padding) {
+    UIR_Rect out = { r->x0, r->y1 - size, r->x1, r->y1 };
+    r->y1 -= size + padding;
+    return out;
+}
+
+static inline UIR_Rect rect_split_l(UIR_Rect *r, F32 size, F32 padding) {
+    UIR_Rect out = { r->x0, r->y0, r->x0 + size, r->y1 };
+    r->x0 += size + padding;
+    return out;
+}
+
+static inline UIR_Rect rect_split_r(UIR_Rect *r, F32 size, F32 padding) {
+    UIR_Rect out = { r->x1 - size, r->y0, r->x1, r->y1 };
+    r->x1 -= size + padding;
+    return out;
+}
+
+static inline UIR_Rect rect_centre_v(UIR_Rect *r, F32 size) {
+    float diff = (r->x1 - r->x0 - size) * 0.5f;
+    UIR_Rect out = { r->x0 + diff, r->y0, r->x1 - diff, r->y1 };
+    return out;
+}
+
+static inline UIR_Rect rect_centre_h(UIR_Rect *r, F32 size) {
+    float diff = (r->y1 - r->y0 - size) * 0.5f;
+    UIR_Rect out = { r->x0, r->y0 + diff, r->x1, r->y1 - diff };
+    return out;
+}
+
+static inline UIR_Rect rect_centre(UIR_Rect *r, F32 size_x, F32 size_y) {
+    float diff_x = (r->x1 - r->x0 - size_x) * 0.5f;
+    float diff_y = (r->y1 - r->y0 - size_y) * 0.5f;
+    UIR_Rect out = { r->x0 + diff_x, r->y0 + diff_y, r->x1 - diff_x, r->y1 - diff_y };
+    return out;
+}
+
+// ---------------------------
+// UI Elements
+
+enum {
+    Button_Hovered   = (1u << 0),
+    Button_Pressed_L = (1u << 1),
+    Button_Pressed_R = (1u << 2),
+    Button_Down_L    = (1u << 3),
+    Button_Down_R    = (1u << 4),
+    
+    Button_Pressed = Button_Pressed_L | Button_Pressed_R,
+    Button_Down = Button_Down_L | Button_Down_R,
+};
+
+// DOES NOT ACCOUNT FOR NEWLINES YET
+static void measure_text(float *width, float *height, FontSize *font, Text text) {
+    F32 w = 0;
+    F32 y0 = 0;
+    F32 y1 = 0;
+
+    for (U32 i = 0; i < text.len; ++i) {
+        U8 c = text.ptr[i];
+        stbtt_packedchar *info = &font[c];
+        w += info->xadvance;
+        if (info->yoff < y0) y0 = info->yoff;
+        if (info->yoff2 < y1) y1 = info->yoff2;
+    }
+
+    *width = w;
+    *height = y1 - y0;
+}
+
+static int add_text_cr = 0;
+
+static void add_text(Ctx *ctx, FontSize *font, UIR_Rect *r, Text text, RGBA colour) {
+    F32 x = r->x0;
+    F32 y = r->y1;
+
+    for (U32 i = 0; i < text.len; ++i) {
+        U8 c = text.ptr[i];
+        stbtt_aligned_quad q;
+        stbtt_GetPackedQuad(font, FONT_BITMAP_SIZE, FONT_BITMAP_SIZE, (int)c, &x, &y, &q, true);
+        
+        add_text_cr++;
+        ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .image = {
+            .type = UIR_DRAW_IMAGE_A,
+            .tint_colour = colour,
+            .rect = { q.x0, q.y0, q.x1, q.y1 },
+            .data = &ctx->font_bitmap[(U32)(q.t0 * (FONT_BITMAP_SIZE*FONT_BITMAP_SIZE) + q.s0 * FONT_BITMAP_SIZE)],
+            .data_stride = FONT_BITMAP_SIZE,
+            .scale = 1,
+        }};
+    }
+}
+
+static void add_text_c(Ctx *ctx, FontSize *font, UIR_Rect *r, Text text, RGBA colour) {
+    F32 width, height;
+    measure_text(&width, &height, font, text);
+    UIR_Rect v = rect_centre(r, width, height);
+    add_text(ctx, font, &v, text, colour);
+}
+
+static inline bool rect_contains_mouse(Ctx *ctx, UIR_Rect *r) {
+    F32 mx = ctx->mouse_x;
+    F32 my = ctx->mouse_y;
+    UIR_Rect rect = *r;
+    return rect.x0 <= mx && mx <= rect.x1 && rect.y0 <= my && my <= rect.y1;
+}
+
+static U32 run_button(Ctx *ctx, UIR_Rect *r) {
+    U32 flags = 0;
+    if (rect_contains_mouse(ctx, r)) {
+        flags |= Button_Hovered;
+        if (ctx->mouse_pressed & MouseButton_L) flags |= Button_Pressed_L;
+        if (ctx->mouse_pressed & MouseButton_R) flags |= Button_Pressed_R;
+        if (ctx->mouse_down & MouseButton_L) flags |= Button_Down_L;
+        if (ctx->mouse_down & MouseButton_R) flags |= Button_Down_R;
+    }
+
+    if (flags & Button_Hovered)
+        ctx->cursor_icon = RGFW_mousePointingHand;
+
+    return flags;
+}
+
+static int draw_button_c;
+
+static void draw_button(Ctx *ctx, UIR_Rect *r, U32 flags) {
+    UIR_Rect rect = *r;
+    if (flags & Button_Down) {
+        rect.x0 += 2.f;
+        rect.y0 += 2.f;
+        rect.x1 -= 2.f;
+        rect.y1 -= 2.f;
+    }
+
+    draw_button_c++;
+    ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+        .type = UIR_DRAW_SHAPE_RECT,
+        .rect = rect,
+        .fill_colour = (flags & Button_Hovered) ? ctx->colour_mid_d : ctx->colour_bg,
+        .outline_colour = ctx->colour_fg,
+        .outline_radius = 1,
+        .corner_radius = 5,
+    }};
+}
+
+static U32 add_button(Ctx *ctx, UIR_Rect *r) {
+    U32 flags = run_button(ctx, r);
+    draw_button(ctx, r, flags);
+    return flags;
+}
+
+static U32 add_text_button(Ctx *ctx, UIR_Rect *r, Text text) {
+    U32 flags = add_button(ctx, r);
+    add_text_c(ctx, ctx->font_small, r, text, ctx->colour_fg);
+    return flags;
+}
+
+static int add_bg_rect_c;
+
+static void add_bg_rect(Ctx *ctx, UIR_Rect *v) {
+    add_bg_rect_c++;
+    ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+        .type = UIR_DRAW_SHAPE_RECT,
+        .rect = *v,
+        .fill_colour = ctx->colour_bg_l,
+        .corner_radius = 5,
+    }};
+}
+
+// ---------------------------
+// Utilities
+
+typedef struct {
+    struct timespec start;
+} Timer;
+
+Timer timer_start(void) {
+    Timer t;
+    clock_gettime(CLOCK_MONOTONIC, &t.start);
+    return t;
+}
+
+void timer_elapsed(Timer* timer, const char *label) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    t.tv_sec -= timer->start.tv_sec;
+    t.tv_nsec -= timer->start.tv_nsec;
+
+    if (t.tv_sec)
+        printf("%s: %fs\n", label, (F64)t.tv_sec + (F64)t.tv_nsec / 1000000000.0);
+    else
+        printf("%s: %fus\n", label, (F64)t.tv_nsec / 1000.0);
+    *timer = timer_start();
+}
+
+typedef struct {
+    pthread_t thread;
+    const char *extensions;
+    char *outpath;
+    bool running;
+    bool finished;
+    nfdresult_t result;
+} OpenFile;
+
+static void *open_file_inner(void *arg) {
+    OpenFile *open = arg;
+    open->result = NFD_OpenDialog(open->extensions, NULL, &open->outpath);
+    if (open->result == NFD_OKAY)
+        open->finished = true;
+    else if (open->result == NFD_ERROR)
+        ERR("Error opening file: %s\n", NFD_GetError());
+    open->running = false;
+    return NULL;
+}
+
+static void open_file(OpenFile *open) {
+    if (open->running) return;
+    int result = pthread_create(&open->thread, NULL, open_file_inner, open);
+    if (result == 0)
+        open->running = true;
+    else
+        ERR("Error spawning pthread: %s\n", strerror(result));
+}
+
+static bool is_path_separator(char c) {
+    #ifdef _WIN32
+        return c == '\\' || c == '/';
+    #else
+        return c == '/';
+    #endif
+}
+
+static Text get_filename(const char *path) {
+    // TODO: iter backwards would be faster
+
+    if (path == NULL)
+        return (Text) {0};
+
+    Text name = { path, 0 };
+    for (;;) {
+        char c = name.ptr[name.len];
+        if (c == 0)
+            break;
+        if (is_path_separator(c)) {
+            name.ptr += name.len + 1;
+            name.len = 0;
+        } else {
+            name.len++;
+        }
+    }
+    
+    return name;
+}
+
+// ---------------------------
+// Char Modder
+
+static const char hexdigit[16] = "0123456789ABCDEF";
+
+typedef struct Dat {
+    DatFile file;
+    U32 *object_open_packed;
+    DatRef selected_object_offset;
+    F32 selected_object_hexedit_scroll;
+    char *load_path;
+    char *save_path;
+} Dat;
+
+static U8 scratch[128ULL << 20];
+
+static U32 open_dat_count;
+static Dat open_dats[256];
+
+static void close_dat(Dat *dat) {
+    dat_file_destroy(&dat->file);
+    free(dat->load_path);
+    free(dat->save_path);
+    free(dat->object_open_packed);
+    memset(dat, 0, sizeof(*dat));
+    memmove(dat, dat+1, (size_t)(open_dats + open_dat_count - dat - 1) * sizeof(*dat));
+    open_dat_count--;
+}
+
+static Dat *open_dat_path(const char *path) {
+    FILE *file = NULL;
+
+    if (open_dat_count == countof(open_dats)) {
+        ERR("Error: too many dat files open!\n");
+        goto finish_open_dat;
+    }
+    
+    file = fopen(path, "rb");
+    if (file == NULL) {
+        ERR("Error: Could not open path '%s': %s!\n", path, strerror(errno));
+        goto finish_open_dat;
+    }
+
+    size_t size = fread(scratch, 1, sizeof(scratch), file);
+    while (feof(file) == 0) {
+        int error = ferror(file);
+        if (error) {
+            ERR("Error: Failed to read file '%s': %s!\n", path, strerror(error));
+            goto finish_open_dat;
+        }
+        size += fread(scratch + size, 1, sizeof(scratch) - size, file);
+    }
+
+    Dat *dat = &open_dats[open_dat_count];
+    memset(dat, 0, sizeof(*dat));
+
+    DAT_RET dat_ret = dat_file_import(scratch, (U32)size, &dat->file);
+    if (dat_ret) {
+        ERR("Error: Failed to import dat file '%s': %s!\n", path, dat_return_string(dat_ret));
+        goto finish_open_dat;
+    }
+    
+    dat->load_path = strdup(path);
+    U32 count = (dat->file.object_count + 31) / 32; 
+    dat->object_open_packed = calloc(count, sizeof(U32));
+    
+    open_dat_count++;
+    return dat;
+    
+    finish_open_dat:
+    if (file)
+        fclose(file);
+    return NULL;
+}
+
+static void run_no_open_dats(Ctx *ctx, UIR_Rect *v) {
+    // open dat file button
+    UIR_Rect button_v = rect_centre(v, 110, 30);
+    {
+        static OpenFile open_dat = { .extensions = "dat" };
+        if (add_text_button(ctx, &button_v, TEXT("Open Dat File")) & Button_Pressed)
+            open_file(&open_dat);
+
+        if (open_dat.finished) {
+            open_dat.finished = false;
+            open_dat_path(open_dat.outpath);
+        }
+    }
+
+    // startup label
+    UIR_Rect hello_v = { v->x0, v->y0, v->x1, button_v.y0 };
+    add_text_c(ctx, ctx->font_large, &hello_v, TEXT("SSBM Character Modder"), ctx->colour_fg);
+}
+
+static int line_c;
+
+static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, DatRef object_offset, F32 depth) {
+    if (v->y0 > v->y1)
+        return;
+    if (depth > 20.f)
+        return;
+
+    // TODO: binary search
+    U32 object_idx = 0xFFFFFFFF;
+    for (U32 i = 0; i < dat->file.object_count; ++i) {
+        if (dat->file.objects[i] == object_offset) {
+            object_idx = i;
+            break;
+        }
+    }
+    if (object_idx == 0xFFFFFFFF)
+        return;
+    
+    UIR_Rect row_v = rect_split_u(v, 14.f, PAD_IN);
+    row_v.x0 += depth * 15.f;
+
+    DatSlice object_slice;
+    DAT_RET ret = dat_obj_location(&dat->file, object_offset, &object_slice);
+    if (ret != DAT_SUCCESS)
+        return;
+        
+    U32 object_size = object_slice.size;
+    bool opened = dat->object_open_packed[object_idx / 32] & (1u << (object_idx % 32));
+    
+    U32 child_count = 0;
+    {
+        // find pointers in object using relocation array
+        U32 reloc_idx = dat_file_reloc_idx(&dat->file, object_offset);
+        for (;;) {
+            // don't read past reloc_targets end
+            if (reloc_idx >= dat->file.reloc_count)
+                break;
+
+            DatRef reloc_ptr = dat->file.reloc_targets[reloc_idx++];
+
+            // don't read past object end
+            if (reloc_ptr + 4 > object_offset + object_size)
+                break;
+            
+            DatRef sub_ptr;
+            ret = dat_obj_read_ref(&dat->file, reloc_ptr, &sub_ptr);
+            if (ret != DAT_SUCCESS)
+                break;
+            child_count++;
+            if (opened)
+                add_object(ctx, v, dat, sub_ptr, depth + 1.f);
+        }
+    }
+    
+    // find text colour
+    bool selected = dat->selected_object_offset == object_offset;
+
+    RGBA text_colour;
+    if (selected) text_colour = ctx->colour_red;
+    else if (child_count || opened) text_colour = ctx->colour_fg;
+    else text_colour = ctx->colour_mid_l;
+
+    // print object location
+    UIR_Rect location_v = row_v;
+    {
+        char offset[8] = "0x______";
+        for (U32 i = 0; i < 6; ++i)
+            offset[i + 2] = hexdigit[(object_offset >> (20 - i*4)) & 0xF];
+        
+        add_text(ctx, ctx->font_small, &location_v, (Text) { offset, sizeof(offset) }, text_colour);
+    }
+
+    // print object size
+    UIR_Rect size_v = row_v;
+    size_v.x0 = size_v.x0 + 100.f;
+    {
+        U32 size = object_size;
+        char size_str[16];
+        U32 size_len = 0;
+        
+        for (;;) {
+            size_str[size_len++] = '0' + (char)(size % 10);
+            size /= 10;
+            if (size == 0)
+                break;
+        }
+        
+        for (U32 s = 0; s < size_len / 2; ++s) {
+            char a = size_str[s];
+            char b = size_str[size_len - s - 1];
+            size_str[s] = b;
+            size_str[size_len - s - 1] = a;
+        }
+
+        add_text(ctx, ctx->font_small, &size_v, (Text) { size_str, size_len }, text_colour);
+    }
+    
+    U32 flags = run_button(ctx, &row_v);
+
+    if (opened) {
+        UIR_Rect line_v = {
+            .x0 = row_v.x0,
+            .y0 = row_v.y1 + 1.f,
+            .x1 = row_v.x0 + 2.f,
+            .y1 = v->y0,
+        };
+        
+        UIR_Rect line_click_v = { line_v.x0 - 1, line_v.y0, line_v.x1 + 3, line_v.y1 };
+        flags |= run_button(ctx, &line_click_v);
+    
+        line_c++;
+        ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+            .type = UIR_DRAW_SHAPE_RECT,
+            .rect = line_v,
+            .fill_colour = (flags & Button_Hovered) ? ctx->colour_mid_l : ctx->colour_mid_d,
+            .corner_radius = 0,
+        }};
+    }
+
+    if (flags & Button_Pressed) {
+        dat->selected_object_offset = object_offset;
+        dat->selected_object_hexedit_scroll = 0;
+        
+        if (child_count) {
+            for (U32 i = 0; i < dat->file.object_count; ++i) {
+                if (dat->file.objects[i] == object_offset) {
+                    dat->object_open_packed[i / 32] ^= 1u << (i % 32);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+static void run_open_dats(Ctx *ctx, UIR_Rect *v) {
+    Dat *dat = &open_dats[0]; // TEMP
+    
+    // Path name
+    {
+        UIR_Rect name_v = rect_split_u(v, 50.f, PAD_IN);
+        Text name = get_filename(dat->load_path);
+        add_text_c(ctx, ctx->font_large, &name_v, name, ctx->colour_fg);
+    }
+    
+    // Object tree
+    UIR_Rect obj_tree_v = rect_split_l(v, 300.f, PAD_IN);
+    add_bg_rect(ctx, &obj_tree_v);
+
+    {
+        UIR_Rect label_v = rect_split_u(&obj_tree_v, 50.f, PAD_IN);
+        add_text_c(ctx, ctx->font_large, &label_v, TEXT("Object Tree"), ctx->colour_fg);
+
+        for (U32 root_i = 0; root_i < dat->file.root_count; ++root_i) {
+            UIR_Rect name_v = rect_split_u(&obj_tree_v, 40.f, PAD_IN);
+            DatRootInfo *root_info = &dat->file.root_info[root_i];
+            char *root_name_cstr = dat->file.symbols + root_info->symbol_offset;
+            Text root_name = { root_name_cstr, (size_t)strlen(root_name_cstr) };
+            add_text(ctx, ctx->font_small, &name_v, root_name, ctx->colour_fg);
+
+            add_object(ctx, &obj_tree_v, dat, root_info->data_offset, 0);
+        }
+    }
+}
+
+static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
+    Dat *dat = &open_dats[0]; // TEMP
+    
+    UIR_Rect hex_v = rect_split_l(v, 500.f, PAD_IN);
+    add_bg_rect(ctx, &hex_v);
+
+    DatSlice object_slice;
+    DAT_RET ret = dat_obj_location(&dat->file, dat->selected_object_offset, &object_slice);
+    if (ret != DAT_SUCCESS)
+        return;
+    
+    if (rect_contains_mouse(ctx, &hex_v))
+        dat->selected_object_hexedit_scroll -= ctx->mouse_scroll;
+    if (dat->selected_object_hexedit_scroll < 0)
+        dat->selected_object_hexedit_scroll = 0;
+    if (dat->selected_object_hexedit_scroll > object_slice.size / 0x20)
+        dat->selected_object_hexedit_scroll = (F32)(object_slice.size / 0x20);
+    U32 object_offset = (U32)dat->selected_object_hexedit_scroll * 0x20;
+
+    UIR_Rect label_v = rect_split_u(&hex_v, 50.f, PAD_IN);
+    add_text_c(ctx, ctx->font_large, &label_v, TEXT("Object Hex"), ctx->colour_fg);
+        
+    F32 row_h = 20;
+    F32 col_w = 20;
+    F32 col_sep = 2;
+    F32 row_idx_w = 60;
+    
+    hex_v.x1 = hex_v.x0 + col_w * 16.f + col_sep * 3.f + PAD_IN * 18.f;
+    
+    // draw hex column idx
+    {
+        UIR_Rect row_v = rect_split_u(&hex_v, row_h, PAD_IN);
+        rect_split_l(&row_v, row_idx_w, PAD_IN);
+        const char *hexdigit_cols = "000102030405060708090A0B0C0D0E0F";
+        for (U32 i = 0; i < 4; ++i) {
+            for (U32 j = 0; j < 4; ++j) {
+                UIR_Rect byte_v = rect_split_l(&row_v, col_w, PAD_IN);
+                Text byte_text = { hexdigit_cols, 2 };
+                add_text(ctx, ctx->font_small, &byte_v, byte_text, ctx->colour_fg);
+                hexdigit_cols += 2;
+            }
+            rect_split_l(&row_v, col_sep, PAD_IN);
+        }
+    }
+    
+    // draw hex column separator line
+    {
+        UIR_Rect line_v = rect_split_u(&hex_v, 2.f, PAD_IN);
+        rect_split_l(&line_v, row_idx_w, PAD_IN);
+        ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+            .type = UIR_DRAW_SHAPE_RECT,
+            .rect = line_v,
+            .fill_colour = ctx->colour_mid_d,
+        }};
+    }
+    
+    // draw hex row idx
+    {
+        UIR_Rect row_idx_v = rect_split_l(&hex_v, row_idx_w, PAD_IN);
+        row_idx_v.x0 += PAD_IN;
+
+        // draw hex row separator line
+        {
+            UIR_Rect line_v = rect_split_r(&row_idx_v, 2.f, PAD_IN);
+            ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+                .type = UIR_DRAW_SHAPE_RECT,
+                .rect = line_v,
+                .fill_colour = ctx->colour_mid_d,
+            }};
+        }
+        // if (dat->selected_object_hexedit_scroll > 0) dat->selected_object_hexedit_scroll = 0;
+    
+        char address[6];
+        address[5] = '0';
+
+        Text addr_text = { address, sizeof(address) };
+        U32 rows = (object_slice.size - (U32)dat->selected_object_hexedit_scroll * 0x20 + 15) / 16;
+        U32 row_offset = object_offset;
+
+        for (U32 i = 0; i < rows; ++i) {
+            if (row_idx_v.y0 > row_idx_v.y1) break;
+        
+            UIR_Rect row_v = rect_split_u(&row_idx_v, row_h, PAD_IN);
+            for (U32 j = 0; j < 5; ++j)
+                address[j] = hexdigit[(row_offset >> (20 - j*4)) & 0xF];
+            add_text(ctx, ctx->font_small, &row_v, addr_text, ctx->colour_fg);
+            row_offset += 0x10;
+        }
+    }
+    
+    // draw hex data
+    U32 data_offset = object_slice.offset + object_offset;
+    U32 data_end_offset = object_slice.offset + object_slice.size;
+    for (;;) {
+        if (hex_v.y0 > hex_v.y1) break;
+        if (data_offset >= data_end_offset) break;
+    
+        UIR_Rect row_v = rect_split_u(&hex_v, row_h, PAD_IN);
+
+        // draw row
+        for (U32 i = 0; i < 4; ++i) {
+            for (U32 j = 0; j < 4; ++j) {
+                if (data_offset >= data_end_offset) goto end_write_data;
+
+                U8 byte = dat->file.data[data_offset];
+                char byte_str[2] = { hexdigit[byte / 16], hexdigit[byte % 16] };
+                Text byte_text = { byte_str, sizeof(byte_str) };
+    
+                UIR_Rect byte_v = rect_split_l(&row_v, col_w, PAD_IN);
+                RGBA colour = byte == 0 ? ctx->colour_mid_d : ctx->colour_fg;
+                add_text(ctx, ctx->font_small, &byte_v, byte_text, colour);
+    
+                data_offset++;
+            }
+            rect_split_l(&row_v, col_sep, PAD_IN);
+        }
+    }
+    
+    end_write_data: NULL;
+}
+
+static void init_char_modder(Ctx *ctx) {
+    (void)ctx;
+    open_dat_path("/home/alex/melee/mex-mods/monkey2/balance/PlFe_bl.dat"); // TEMP
+}
+
+static void run_char_modder(Ctx *ctx) {
+    if (ctx->key_pressed & Key_Escape)
+        ctx->running = false;
+
+    UIR_Rect v = { 0, 0, ctx->window_w, ctx->window_h };
+    if (open_dat_count == 0)
+        run_no_open_dats(ctx, &v);
+    else {
+        run_open_dats(ctx, &v);
+        run_dat_hexedit(ctx, &v);
+    }
+}
+
+// ---------------------------
+// Platform stuff
+
+extern unsigned char font_ttf[];
+
+static unsigned char font_bitmap[FONT_BITMAP_SIZE * FONT_BITMAP_SIZE];
+static stbtt_packedchar font_chardata_large[128];
+static stbtt_packedchar font_chardata_small[128];
+static U8 surface_buffer[20 << 20];
+static U8 uir_memory[20 << 20];
+static UIR_DrawCmd drawcmds[1 << 20];
+static Ctx ctx_struct;
+
+#define INIT_WINDOW_WIDTH 1280
+#define INIT_WINDOW_HEIGHT 720
+
+static const U8 keymap[256] = {
+    [RGFW_a] = 1,
+    [RGFW_b] = 2,
+    [RGFW_c] = 3,
+    [RGFW_d] = 4,
+    [RGFW_e] = 5,
+    [RGFW_f] = 6,
+    [RGFW_g] = 7,
+    [RGFW_h] = 8,
+    [RGFW_i] = 9,
+    [RGFW_j] = 10,
+    [RGFW_k] = 11,
+    [RGFW_l] = 12,
+    [RGFW_m] = 13,
+    [RGFW_n] = 14,
+    [RGFW_o] = 15,
+    [RGFW_p] = 16,
+    [RGFW_q] = 17,
+    [RGFW_r] = 18,
+    [RGFW_s] = 19,
+    [RGFW_t] = 20,
+    [RGFW_u] = 21,
+    [RGFW_v] = 22,
+    [RGFW_w] = 23,
+    [RGFW_x] = 24,
+    [RGFW_y] = 25,
+    [RGFW_z] = 26,
+    [RGFW_1] = 27,
+    [RGFW_2] = 28,
+    [RGFW_3] = 29,
+    [RGFW_4] = 30,
+    [RGFW_5] = 31,
+    [RGFW_6] = 32,
+    [RGFW_7] = 33,
+    [RGFW_8] = 34,
+    [RGFW_9] = 35,
+    [RGFW_0] = 36,
+    [RGFW_enter] = 37,
+    [RGFW_escape] = 38,
+    [RGFW_backSpace] = 39,
+    [RGFW_tab] = 40,
+    [RGFW_space] = 41,
+    [RGFW_minus] = 42,
+    [RGFW_equals] = 43,
+    [RGFW_bracket] = 44,
+    [RGFW_closeBracket] = 45,
+    [RGFW_backSlash] = 46,
+    [RGFW_semicolon] = 47,
+    [RGFW_apostrophe] = 48,
+    [RGFW_backtick] = 49,
+    [RGFW_comma] = 50,
+    [RGFW_period] = 51,
+    [RGFW_slash] = 52,
+    [RGFW_controlL] = 53,
+    [RGFW_controlR] = 53,
+    [RGFW_shiftL] = 54,
+    [RGFW_shiftR] = 54,
+    [RGFW_altL] = 55,
+    [RGFW_altR] = 55,
+};
+
+int main(void) {
+    // ---------------------------
+    // Load fonts
+    {
+        stbtt_pack_context ctx;
+        static stbtt_pack_range pack_ranges[] = {
+            {
+                .font_size = 32.f,
+                .num_chars = 128,
+                .chardata_for_range = font_chardata_large,
+            },
+            {
+                .font_size = 16.f,
+                .num_chars = 128,
+                .chardata_for_range = font_chardata_small,
+            },
+        };
+        
+        stbtt_PackBegin(&ctx, font_bitmap, FONT_BITMAP_SIZE, FONT_BITMAP_SIZE, FONT_BITMAP_SIZE, 1, NULL);
+        stbtt_PackFontRanges(&ctx, font_ttf, 0, pack_ranges, countof(pack_ranges));
+        stbtt_PackEnd(&ctx);
+    }
+    
+    // ---------------------------
+    // Create ctx
+
+    ctx_struct = (Ctx) {
+        .drawcmds = drawcmds,
+        .running = true,
+        .cursor_icon = RGFW_mouseNormal,
+        .cursor_icon_prev = RGFW_mouseNormal,
+
+        .window_w = INIT_WINDOW_WIDTH,
+        .window_h = INIT_WINDOW_HEIGHT,
+
+        .font_bitmap = font_bitmap,
+        .font_large = font_chardata_large,
+        .font_small = font_chardata_small,
+        
+        .colour_bg      = { 0x28, 0x2a, 0x2e, 0xff },
+        .colour_bg_l    = { 0x2c, 0x2e, 0x32, 0xff },
+        .colour_mid_d   = { 0x42, 0x46, 0x4d, 0xff },
+        .colour_mid_l   = { 0x96, 0x98, 0x96, 0xff },
+        .colour_fg      = { 0xd5, 0xd8, 0xd6, 0xff },
+        .colour_red     = { 0xcc, 0x66, 0x66, 0xff },
+        .colour_yellow  = { 0xf0, 0xc6, 0x74, 0xff },
+        .colour_green   = { 0xb5, 0xbd, 0x68, 0xff },
+        .colour_blue    = { 0x81, 0xa2, 0xbe, 0xff },
+    };
+    Ctx *ctx = &ctx_struct;
+    
+    // ---------------------------
+    // Create window
+    
+    ctx->win = RGFW_createWindow("SSBM Character Modder", 0, 0, (int)ctx->window_w, (int)ctx->window_h, 0);
+    ctx->mon = RGFW_window_getMonitor(ctx->win);
+
+    #ifdef RGFW_WAYLAND
+        ctx->mon.mode.w = (int)ctx->window_w;
+        ctx->mon.mode.h = (int)ctx->window_h;
+    #endif
+
+    ctx->surface = RGFW_createSurface(surface_buffer, ctx->mon.mode.w, ctx->mon.mode.h, RGFW_formatRGBA8);
+    ctx->surface_buffer = surface_buffer;
+
+    // ---------------------------
+    // Create UIR
+    
+    ctx->uir = UIR_new(INIT_WINDOW_WIDTH, INIT_WINDOW_HEIGHT, uir_memory, sizeof(uir_memory));
+    if (ctx->uir == NULL || ctx->uir->error_flags) {
+        printf("failed to create uir\n");
+        exit(1);
+    }
+    ctx->uir->clear_colour = ctx->colour_bg;
+    
+
+    // ---------------------------
+    // Run event loop
+    
+    init_char_modder(ctx);
+
+    RGFW_event event;
+    while (ctx->running) {
+        ctx->mouse_pressed = 0;
+        ctx->mouse_scroll = 0;
+        ctx->key_pressed = 0;
+        ctx->raw_key_press_count = 0;
+        ctx->drawcmd_count = 0;
+
+        bool blit = false;
+        while (RGFW_window_checkEvent(ctx->win, &event)) {
+            if (event.type == RGFW_quit) {
+                ctx->running = false;
+            } else if (event.type == RGFW_windowRefresh) {
+                blit = true;
+            } else if (event.type == RGFW_windowMoved) {
+                blit = true;
+            } else if (event.type == RGFW_keyPressed) {
+                U8 flag_idx = keymap[event.key.value];
+                ctx->key_pressed |= 1ull << flag_idx;
+                ctx->key_down |= 1ull << flag_idx;
+                if (ctx->raw_key_press_count < countof(ctx->raw_key_presses))
+                    ctx->raw_key_presses[ctx->raw_key_press_count++] = event.key.sym;
+            } else if (event.type == RGFW_keyReleased) {
+                U8 flag_idx = keymap[event.key.value];
+                ctx->key_down &= ~(1ull << flag_idx);
+            } else if (event.type == RGFW_mouseButtonPressed) {
+                ctx->mouse_down |= 1u << event.button.value;
+                ctx->mouse_pressed |= 1u << event.button.value;
+            } else if (event.type == RGFW_mouseButtonReleased) {
+                ctx->mouse_down &= ~(1u << event.button.value);
+            } else if (event.type == RGFW_mouseScroll) {
+                ctx->mouse_scroll = event.scroll.y;
+            } else if (event.type == RGFW_mousePosChanged) {
+                ctx->mouse_x = (F32)event.mouse.x;
+                ctx->mouse_y = (F32)event.mouse.y;
+            } else if (event.type == RGFW_windowResized) {
+                I32 w, h;
+                RGFW_window_getSize(event.common.win, &w, &h);
+                ctx->window_w = (F32)w;
+                ctx->window_h = (F32)h;
+                UIR_resize(ctx->uir, (U32)w, (U32)h);
+                blit = true;
+            }
+        }
+
+        // ---------------------------
+        // Create ctx
+
+        run_char_modder(ctx);
+        
+        Timer t = timer_start();
+        U32 redrawn = UIR_draw(ctx->uir, ctx->drawcmds, ctx->drawcmd_count);
+        
+        if (redrawn) {
+            timer_elapsed(&t, "redraw");
+            UIR_write_buffer_rgba(ctx->uir, ctx->surface_buffer, (U32)ctx->mon.mode.w * 4);
+            blit = true;
+        }
+        
+        if (blit)
+            RGFW_window_blitSurface(ctx->win, ctx->surface);
+        
+        // Set cursor icon if changed
+        if (ctx->cursor_icon != ctx->cursor_icon_prev) {
+            ctx->cursor_icon_prev = ctx->cursor_icon;
+            RGFW_window_setMouseStandard(ctx->win, ctx->cursor_icon);
+        }
+        ctx->cursor_icon = RGFW_mouseNormal;
+
+        usleep(8000);
+    }
+
+    return 0;
+}
