@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
+#include <assert.h>
 
 #define ALIGN_UP(p, align) (void*)(((uintptr_t)(p) + ((uintptr_t)align) - 1) & ~(((uintptr_t)align) - 1))
 #define ALIGN_DOWN(p, align) (void*)((uintptr_t)(p) & ~((align)-1))
@@ -16,45 +17,22 @@ static void UIR_check_tiles_fit(UIR *uir) {
         uir->error_flags |= UIR_ERROR_NO_MEM;
 }
 
-static UIR_Hash UIR_murmur32_scramble(uint32_t k) {
-    k *= 0xcc9e2d51;
-    k = (k << 15) | (k >> 17);
-    k *= 0x1b873593;
-    return k;
-}
-
-static UIR_Hash UIR_hash(
-    unsigned char *data,
-    size_t size
-) {
-    uint32_t h = 0x1b873593;
-    uint32_t k;
-    for (size_t i = size >> 2; i; i--) {
-        memcpy(&k, data, sizeof(uint32_t));
-        data += sizeof(uint32_t);
-        h ^= UIR_murmur32_scramble(k);
-        h = (h << 13) | (h >> 19);
-        h = h * 5 + 0xe6546b64;
-    }
-    k = 0;
-    for (size_t i = size & 3; i; i--) {
-        k <<= 8;
-        k |= data[i - 1];
-    }
-    h ^= UIR_murmur32_scramble(k);
-    h ^= (uint32_t)size;
-    h ^= h >> 16;
-    h *= 0x85ebca6b;
-    h ^= h >> 13;
-    h *= 0xc2b2ae35;
-    h ^= h >> 16;
-    return h;
-}
-
 static UIR_Hash UIR_hash_draw_cmd(
     UIR_DrawCmd *cmd
 ) {
-    return UIR_hash((unsigned char*)cmd, sizeof(*cmd));
+    assert(sizeof(UIR_DrawCmd) == 0x28);
+    uint8_t *data = (uint8_t*)cmd;
+    
+    // unrolled fnv1a
+    uint64_t h = 0xcbf29ce484222325;
+    uint64_t prime = 0x100000001b3;
+    uint64_t k;
+    memcpy(&k, data + 0x00, 8); h = (h ^ k) * prime; 
+    memcpy(&k, data + 0x08, 8); h = (h ^ k) * prime; 
+    memcpy(&k, data + 0x10, 8); h = (h ^ k) * prime; 
+    memcpy(&k, data + 0x18, 8); h = (h ^ k) * prime; 
+    memcpy(&k, data + 0x20, 8); h = (h ^ k) * prime;
+    return (uint32_t)(h >> 31); 
 }
 
 size_t UIR_minimum_memory_size(
@@ -175,7 +153,7 @@ static inline float UIR_circle(
 }
 
 // Performs integer premultiplied blending
-static inline void UIR_blend(
+static inline void UIR_blend_i(
     RGBA *dst,
     RGBA c,
     uint8_t c_alpha
@@ -218,7 +196,7 @@ static inline void UIR_blend(
 }
 
 // Performs 2 consecutive integer premultiplied blends
-static inline void UIR_blend2(
+static inline void UIR_blend2_i(
     RGBA *dst,
     RGBA c1,
     RGBA c2,
@@ -285,7 +263,7 @@ static inline void UIR_pick_colour(
     // https://www.desmos.com/calculator/hpskoyrzwl 
     float outline_factor = UIR_clamp(outline_radius - UIR_abs(r + outline_radius), 0, 1);
     float fill_factor = UIR_clamp(UIR_min(1, outline_radius) - outline_radius * 2.f - r, 0, 1);
-    UIR_blend2(dst, outline, fill, (uint8_t)(255.f * outline_factor), (uint8_t)(255.f * fill_factor));
+    UIR_blend2_i(dst, outline, fill, (uint8_t)(255.f * outline_factor), (uint8_t)(255.f * fill_factor));
 }
 
 static void UIR_tile_draw_cmd(
@@ -369,7 +347,7 @@ static void UIR_tile_draw_cmd(
                     uint32_t image_i = image_yi * image->data_stride + image_xi;
 
                     uint8_t alpha = image->data[image_i];
-                    UIR_blend(&tile[tile_y*UIR_TILE_SIZE + tile_x], image->tint_colour, alpha);
+                    UIR_blend_i(&tile[tile_y*UIR_TILE_SIZE + tile_x], image->tint_colour, alpha);
 
                     tile_x++;
                 }
@@ -407,7 +385,7 @@ static void UIR_tile_draw_cmd(
                     uint32_t image_yi = (uint32_t)image_y;
                     uint32_t image_i = image_yi * image->data_stride + image_xi*4;
 
-                    UIR_blend2(
+                    UIR_blend2_i(
                         &tile[tile_y*UIR_TILE_SIZE + tile_x],
                         *(RGBA*)&image->data[image_i],
                         image->tint_colour,
@@ -523,7 +501,7 @@ static void UIR_tile_draw(
     for (; idx_i < idx_count; ++idx_i) {
         RGBA fill_colour;
         if (UIR_draw_cmd_is_fill(&fill_colour, &tile_rect, &draw_cmds[info->drawcmd_idx[idx_i]])) {
-            UIR_blend(&clear_colour, fill_colour, 0xff);
+            UIR_blend_i(&clear_colour, fill_colour, 0xff);
         } else {
             break;
         }
@@ -588,7 +566,8 @@ uint32_t UIR_draw(
     // ------------------------------
     // reset hashes
     
-    uint32_t init_hash = UIR_hash((uint8_t*)&uir->clear_colour, sizeof(uir->clear_colour));
+    uint32_t init_hash;
+    memcpy(&init_hash, &uir->clear_colour, sizeof(RGBA));
     for (uint32_t y = 0; y < uir->height_in_tiles; ++y) {
         for (uint32_t x = 0; x < uir->width_in_tiles; ++x) {
             UIR_TileInfo *info = &uir->tile_info[y*uir->width_in_tiles + x];
@@ -602,7 +581,6 @@ uint32_t UIR_draw(
 
     for (uint32_t i = 0; i < draw_cmd_count; ++i) {
         UIR_DrawCmd *cmd = &draw_cmds[i];
-
         uint32_t draw_cmd_hash = UIR_hash_draw_cmd(cmd);
 
         UIR_Rect *bb = &cmd->common.rect;
