@@ -585,9 +585,13 @@ static void run_no_open_dats(Ctx *ctx, UIR_Rect *v) {
     add_text_c(ctx, ctx->font_large, &hello_v, TEXT("SSBM Character Modder"), ctx->colour_fg);
 }
 
-static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, U32 offset_in_parent, DatRef object_offset) {
+static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, F32 *scroll_left, U32 offset_in_parent, DatRef object_offset) {
     if (v->x0 > v->x1) return;
     if (v->y0 > v->y1) return;
+    
+    F32 local_scroll = *scroll_left;
+    bool shown = *scroll_left <= 0;
+    *scroll_left -= 1;
 
     // TODO: binary search
     U32 object_idx = 0xFFFFFFFF;
@@ -600,14 +604,19 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, U32 offset_in_parent, Da
     if (object_idx == 0xFFFFFFFF)
         return;
 
-    UIR_Rect row_v = rect_split_u(v, 15.f, PAD_IN);
-    
-    U32 object_size;
+    UIR_Rect row_v;
+    if (shown)
+        row_v = rect_split_u(v, 15.f, PAD_IN);
+    else
+        row_v = rect_split_u(v, 0, 0);
+
+    U32 object_size = 0;
     {
         DatSlice object_slice;
         DAT_RET ret = dat_obj_location(&dat->file, object_offset, &object_slice);
         if (ret != DAT_SUCCESS) {
-            add_text(ctx, ctx->font_small, &row_v, TEXT("Error: No Object"), ctx->colour_blue);
+            if (shown)
+                add_text(ctx, ctx->font_small, &row_v, TEXT("Error: No Object"), ctx->colour_blue);
             return;
         }
         
@@ -642,14 +651,14 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, U32 offset_in_parent, Da
                 break;
             child_count++;
             if (opened)
-                add_object(ctx, v, dat, reloc_ptr - object_offset, sub_ptr);
+                add_object(ctx, v, dat, scroll_left, reloc_ptr - object_offset, sub_ptr);
         }
 
         v->x0 = v_x0; 
     }
     
     // print info
-    {
+    if (shown) {
         UIR_Rect text_v = row_v;
     
         // find text colour
@@ -687,9 +696,14 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, U32 offset_in_parent, Da
         }
     }
     
-    U32 flags = run_button(ctx, &row_v);
+    bool children_shown = *scroll_left <= 0;
 
-    if (opened) {
+    U32 flags = 0;
+    
+    if (shown)
+        flags |= run_button(ctx, &row_v);
+    
+    if (opened && children_shown) {
         UIR_Rect line_v = {
             .x0 = row_v.x0,
             .y0 = row_v.y1 + 1.f,
@@ -711,6 +725,10 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, U32 offset_in_parent, Da
     if (flags & Button_Pressed) {
         dat->selected_object_offset = object_offset;
         dat->hexedit_scroll = 0;
+        
+        // if used the line to close this object, scroll up to object
+        if (!shown && children_shown)
+            dat->tree_scroll -= local_scroll;
         
         if (child_count) {
             for (U32 i = 0; i < dat->file.object_count; ++i) {
@@ -737,14 +755,16 @@ static void run_open_dats(Ctx *ctx, UIR_Rect *v) {
     UIR_Rect obj_tree_v = rect_split_l(v, 300.f, PAD_IN);
     add_bg_rect(ctx, &obj_tree_v);
     
-    // TODO
-    // if (rect_contains_mouse(ctx, &obj_tree_v)) {
-    //     dat->tree_scroll -= ctx->mouse_scroll;
-    // }
+    if (rect_contains_mouse(ctx, &obj_tree_v)) {
+        dat->tree_scroll -= ctx->mouse_scroll * 2;
+        if (dat->tree_scroll < 0) dat->tree_scroll = 0;
+    }
 
     {
         UIR_Rect label_v = rect_split_u(&obj_tree_v, 50.f, PAD_IN);
         add_text_c(ctx, ctx->font_large, &label_v, TEXT("Object Tree"), ctx->colour_fg);
+        
+        F32 tree_scroll = dat->tree_scroll;
 
         for (U32 root_i = 0; root_i < dat->file.root_count; ++root_i) {
             UIR_Rect name_v = rect_split_u(&obj_tree_v, 40.f, PAD_IN);
@@ -753,7 +773,7 @@ static void run_open_dats(Ctx *ctx, UIR_Rect *v) {
             Text root_name = { root_name_cstr, (size_t)strlen(root_name_cstr) };
             add_text(ctx, ctx->font_small, &name_v, root_name, ctx->colour_fg);
             
-            add_object(ctx, &obj_tree_v, dat, 0xFFFFFFFF, root_info->data_offset);
+            add_object(ctx, &obj_tree_v, dat, &tree_scroll, 0xFFFFFFFF, root_info->data_offset);
         }
     }
 }
@@ -765,9 +785,11 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
     add_bg_rect(ctx, &hex_v);
 
     DatSlice object_slice;
-    DAT_RET ret = dat_obj_location(&dat->file, dat->selected_object_offset, &object_slice);
-    if (ret != DAT_SUCCESS)
-        return;
+    {
+        DAT_RET ret = dat_obj_location(&dat->file, dat->selected_object_offset, &object_slice);
+        if (ret != DAT_SUCCESS)
+            return;
+    }
     
     if (rect_contains_mouse(ctx, &hex_v))
         dat->hexedit_scroll -= ctx->mouse_scroll;
@@ -781,11 +803,12 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
     add_text_c(ctx, ctx->font_large, &label_v, TEXT("Object Hex"), ctx->colour_fg);
         
     F32 row_h = 20;
-    F32 col_w = 20;
+    F32 col_w = 22;
     F32 col_sep = 2;
     F32 row_idx_w = 60;
     F32 data_w = 380;
     F32 hover_w = 80;
+    U8 hover_alpha = 20;
     
     hex_v.x1 = hex_v.x0 + col_w * 16.f + col_sep * 3.f + PAD_IN * 18.f;
     
@@ -796,12 +819,12 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
         const char *hexdigit_cols = "000102030405060708090A0B0C0D0E0F";
         for (U32 i = 0; i < 4; ++i) {
             for (U32 j = 0; j < 4; ++j) {
-                UIR_Rect byte_v = rect_split_l(&row_v, col_w, PAD_IN);
+                UIR_Rect byte_v = rect_split_l(&row_v, col_w, 0);
                 Text byte_text = { hexdigit_cols, 2 };
                 add_text(ctx, ctx->font_small, &byte_v, byte_text, ctx->colour_fg);
                 hexdigit_cols += 2;
             }
-            rect_split_l(&row_v, col_sep, PAD_IN);
+            rect_split_l(&row_v, col_sep, 0);
         }
     }
     
@@ -841,7 +864,7 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
         for (U32 i = 0; i < rows; ++i) {
             if (row_idx_v.y0 > row_idx_v.y1) break;
         
-            UIR_Rect row_v = rect_split_u(&row_idx_v, row_h, PAD_IN);
+            UIR_Rect row_v = rect_split_u(&row_idx_v, row_h, 0);
             for (U32 j = 0; j < 5; ++j)
                 address[j] = hexdigit[(row_offset >> (20 - j*4)) & 0xF];
             add_text(ctx, ctx->font_small, &row_v, addr_text, ctx->colour_fg);
@@ -851,15 +874,16 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
     
     // draw hex data
     U32 hovered_offset = 0xFFFFFFFF;
+    UIR_Rect hovered_byte_v;
     U32 data_offset = object_slice.offset + object_offset;
     U32 data_end_offset = object_slice.offset + object_slice.size;
     {
-        UIR_Rect data_v = rect_split_l(&hex_v, data_w, PAD_IN);
+        UIR_Rect data_v = rect_split_l(&hex_v, data_w, 0);
         for (;;) {
             if (data_v.y0 > data_v.y1) break;
             if (data_offset >= data_end_offset) break;
         
-            UIR_Rect row_v = rect_split_u(&data_v, row_h, PAD_IN);
+            UIR_Rect row_v = rect_split_u(&data_v, row_h, 0);
     
             // draw row
             for (U32 i = 0; i < 4; ++i) {
@@ -871,18 +895,24 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
                     char byte_str[2] = { hexdigit[byte / 16], hexdigit[byte % 16] };
                     Text byte_text = { byte_str, sizeof(byte_str) };
         
-                    UIR_Rect byte_v = rect_split_l(&row_v, col_w, PAD_IN);
-                    
-                    UIR_Rect hover_v = rect_grow(&byte_v, PAD_IN);
-                    if (rect_contains_mouse(ctx, &hover_v))
+                    UIR_Rect byte_v = rect_split_l(&row_v, col_w, 0);
+
+                    UIR_Rect hover_v = byte_v;
+                    hover_v.x0 -= 3;
+                    hover_v.y0 += 4;
+                    hover_v.x1 -= 3;
+                    hover_v.y1 += 4;
+                    if (rect_contains_mouse(ctx, &hover_v)) {
                         hovered_offset = data_offset;
+                        hovered_byte_v = hover_v;
+                    }
 
                     RGBA colour = byte == 0 ? ctx->colour_mid_d : ctx->colour_fg;
                     add_text(ctx, ctx->font_small, &byte_v, byte_text, colour);
-        
+
                     data_offset++;
                 }
-                rect_split_l(&row_v, col_sep, PAD_IN);
+                rect_split_l(&row_v, col_sep, 0);
             }
         }
     }
@@ -909,26 +939,53 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
             }
         }
         
+        RGBA text_colour = ctx->colour_fg;
         if (hovering_ptr) {
+            RGBA hover_colour = { hover_alpha, 0, 0, hover_alpha };
+            UIR_blend(&text_colour, hover_colour, 0xff);
+            
             UIR_Rect row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-            add_text(ctx, ctx->font_small, &row_v, TEXT("Pointer"), ctx->colour_fg);
+            add_text(ctx, ctx->font_small, &row_v, TEXT("Pointer"), text_colour);
+            
+            UIR_Rect hovered_u32_v = hovered_byte_v;
+            hovered_u32_v.x0 -= col_w * (F32)(hovered_offset - hovered_offset_t4);
+            hovered_u32_v.x1 += col_w * (F32)(hovered_offset_t4 + 3 - hovered_offset);
+            ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+                .type = UIR_DRAW_SHAPE_RECT,
+                .rect = hovered_u32_v,
+                .fill_colour = hover_colour,
+                .corner_radius = 5,
+            }};
         } else {
             if (hovered_offset_t4 + 4 <= data_end_offset) {
                 union { U32 u32; I32 i32; F32 f32; } pun;
                 memcpy(&pun.u32, &dat->file.data[hovered_offset_t4], 4);
                 pun.u32 = dat_be32u(pun.u32);
     
+                RGBA hover_colour = { hover_alpha, 0, 0, hover_alpha };
+                UIR_blend(&text_colour, hover_colour, 0xff);
+                
                 UIR_Rect row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-                add_text(ctx, ctx->font_small, &row_v, TEXT("U32: "), ctx->colour_fg);
-                add_text(ctx, ctx->font_small, &row_v, u32_str(buf, pun.u32), ctx->colour_fg);
+                add_text(ctx, ctx->font_small, &row_v, TEXT("U32: "), text_colour);
+                add_text(ctx, ctx->font_small, &row_v, u32_str(buf, pun.u32), text_colour);
     
                 row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-                add_text(ctx, ctx->font_small, &row_v, TEXT("I32: "), ctx->colour_fg);
-                add_text(ctx, ctx->font_small, &row_v, i32_str(buf, pun.i32), ctx->colour_fg);
+                add_text(ctx, ctx->font_small, &row_v, TEXT("I32: "), text_colour);
+                add_text(ctx, ctx->font_small, &row_v, i32_str(buf, pun.i32), text_colour);
     
                 row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-                add_text(ctx, ctx->font_small, &row_v, TEXT("F32: "), ctx->colour_fg);
-                add_text(ctx, ctx->font_small, &row_v, f32_str(buf, pun.f32), ctx->colour_fg);
+                add_text(ctx, ctx->font_small, &row_v, TEXT("F32: "), text_colour);
+                add_text(ctx, ctx->font_small, &row_v, f32_str(buf, pun.f32), text_colour);
+                
+                UIR_Rect hovered_u32_v = hovered_byte_v;
+                hovered_u32_v.x0 -= col_w * (F32)(hovered_offset - hovered_offset_t4);
+                hovered_u32_v.x1 += col_w * (F32)(hovered_offset_t4 + 3 - hovered_offset);
+                ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+                    .type = UIR_DRAW_SHAPE_RECT,
+                    .rect = hovered_u32_v,
+                    .fill_colour = hover_colour,
+                    .corner_radius = 5,
+                }};
             }
             
             if (hovered_offset_t2 + 2 <= data_end_offset) {
@@ -936,31 +993,54 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
                 memcpy(&pun.u16, &dat->file.data[hovered_offset_t2], 2);
                 pun.u16 = dat_be16u(pun.u16);
     
+                RGBA hover_colour = { 0, hover_alpha, 0, hover_alpha };
+                UIR_blend(&text_colour, hover_colour, 0xff);
+                
                 UIR_Rect row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-                add_text(ctx, ctx->font_small, &row_v, TEXT("U16: "), ctx->colour_fg);
-                add_text(ctx, ctx->font_small, &row_v, u32_str(buf, (U32)pun.u16), ctx->colour_fg);
+                add_text(ctx, ctx->font_small, &row_v, TEXT("U16: "), text_colour);
+                add_text(ctx, ctx->font_small, &row_v, u32_str(buf, (U32)pun.u16), text_colour);
     
                 row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-                add_text(ctx, ctx->font_small, &row_v, TEXT("I16: "), ctx->colour_fg);
-                add_text(ctx, ctx->font_small, &row_v, i32_str(buf, (I32)pun.i16), ctx->colour_fg);
+                add_text(ctx, ctx->font_small, &row_v, TEXT("I16: "), text_colour);
+                add_text(ctx, ctx->font_small, &row_v, i32_str(buf, (I32)pun.i16), text_colour);
+                
+                UIR_Rect hovered_u16_v = hovered_byte_v;
+                hovered_u16_v.x0 -= col_w * (F32)(hovered_offset - hovered_offset_t2);
+                hovered_u16_v.x1 += col_w * (F32)(hovered_offset_t2 + 1 - hovered_offset);
+                ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+                    .type = UIR_DRAW_SHAPE_RECT,
+                    .rect = hovered_u16_v,
+                    .fill_colour = hover_colour,
+                    .corner_radius = 5,
+                }};
             }
             
             {
                 union { U8 u8; I8 i8; } pun;
                 pun.u8 = dat->file.data[hovered_offset];
     
+                RGBA hover_colour = { 0, hover_alpha, hover_alpha, hover_alpha };
+                UIR_blend(&text_colour, hover_colour, 0xff);
+                
                 UIR_Rect row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-                add_text(ctx, ctx->font_small, &row_v, TEXT("U8: "), ctx->colour_fg);
-                add_text(ctx, ctx->font_small, &row_v, u32_str(buf, (U32)pun.u8), ctx->colour_fg);
+                add_text(ctx, ctx->font_small, &row_v, TEXT("U8: "), text_colour);
+                add_text(ctx, ctx->font_small, &row_v, u32_str(buf, (U32)pun.u8), text_colour);
     
                 row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-                add_text(ctx, ctx->font_small, &row_v, TEXT("I8: "), ctx->colour_fg);
-                add_text(ctx, ctx->font_small, &row_v, i32_str(buf, (I32)pun.i8), ctx->colour_fg);
+                add_text(ctx, ctx->font_small, &row_v, TEXT("I8: "), text_colour);
+                add_text(ctx, ctx->font_small, &row_v, i32_str(buf, (I32)pun.i8), text_colour);
                 
                 row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-                add_text(ctx, ctx->font_small, &row_v, TEXT("Bin: "), ctx->colour_fg);
+                add_text(ctx, ctx->font_small, &row_v, TEXT("Bin: "), text_colour);
                 for (U32 i = 0; i < 8; ++i) buf[i] = '0' + ((pun.u8 >> (7 - i)) & 1);
-                add_text(ctx, ctx->font_small, &row_v, (Text) {buf, 8}, ctx->colour_fg);
+                add_text(ctx, ctx->font_small, &row_v, (Text) {buf, 8}, text_colour);
+                
+                ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+                    .type = UIR_DRAW_SHAPE_RECT,
+                    .rect = hovered_byte_v,
+                    .fill_colour = hover_colour,
+                    .corner_radius = 5,
+                }};
             }
             
             {
@@ -972,8 +1052,12 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
                         hovered_offset + ascii_len >= data_end_offset
                         || c < ' '
                         || c > '~'
-                    ) { ascii_len = 0; break; }
+                    ) {
+                        ascii_len = 0;
+                        break;
+                    }
                     ascii_len++;
+                    if (ascii_len == 32) break;
                 }
                 
                 if (ascii_len) {
@@ -1211,13 +1295,15 @@ int main(void) {
         // ---------------------------
         // Create ctx
 
+        // Timer r = timer_start();
         run_char_modder(ctx);
+        // timer_elapsed(&r, "update");
         
-        Timer t = timer_start();
+        // Timer t = timer_start();
         U32 redrawn = UIR_draw(ctx->uir, ctx->drawcmds, ctx->drawcmd_count);
         
         if (redrawn) {
-            timer_elapsed(&t, "redraw");
+            // timer_elapsed(&t, "redraw");
             UIR_write_buffer_rgba(ctx->uir, ctx->surface_buffer, (U32)ctx->mon.mode.w * 4);
             blit = true;
         }

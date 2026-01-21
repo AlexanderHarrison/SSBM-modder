@@ -22,9 +22,9 @@ if [ ! -f build/RGFW.o ]; then
     /usr/bin/c99 -O2 -c src/RGFW.c -o build/RGFW.o
 fi
 
-# if [ ! -f build/uir.o ]; then
+if [ ! -f build/uir.o ]; then
     /usr/bin/c99 -O2 -c src/uir.c -o build/uir.o
-# fi
+fi
 
 if [ ! -f build/dat.o ]; then
     /usr/bin/c99 -O2 -c src/dat.c -o build/dat.o
