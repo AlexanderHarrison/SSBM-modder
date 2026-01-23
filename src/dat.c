@@ -4,6 +4,11 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+#define Glue_(A,B) A##B
+#define Glue(A,B) Glue_(A,B)
+#define StaticAssert(C, ID) static char Glue(ID, __LINE__)[(C)?1:-1]
+StaticAssert(sizeof(float) == 4, float_size_4_check);
+
 static uint32_t binary_search_refs(const DatRef *refs, uint32_t count, DatRef ref);
 
 static inline int cmp32(uint32_t a, uint32_t b) { return (a > b) - (a < b); }
@@ -353,6 +358,16 @@ DAT_RET dat_obj_read_ref(DatFile *dat, DatRef ptr, DatRef *out) {
     return dat_obj_read_u32(dat, ptr, out);
 }
 
+DAT_RET dat_obj_read_f32(DatFile *dat, DatRef ptr, float *out) {
+    if (dat == NULL) return DAT_ERR_NULL_PARAM;
+    if (ptr & 3) return DAT_ERR_INVALID_ALIGNMENT;
+    if (ptr + 4 > dat->data_size) return DAT_ERR_OUT_OF_BOUNDS;
+
+    uint32_t num_u32 = READ_U32(&dat->data[ptr]);
+    memcpy(out, &num_u32, 4);
+    return DAT_SUCCESS;
+}
+
 DAT_RET dat_obj_read_u32(DatFile *dat, DatRef ptr, uint32_t *out) {
     if (dat == NULL) return DAT_ERR_NULL_PARAM;
     if (ptr & 3) return DAT_ERR_INVALID_ALIGNMENT;
@@ -379,6 +394,42 @@ DAT_RET dat_obj_read_u8(DatFile *dat, DatRef ptr, uint8_t *out) {
     return DAT_SUCCESS;
 }
 
+DAT_RET dat_obj_read_i32(DatFile *dat, DatRef ptr, int32_t *out) {
+    if (dat == NULL) return DAT_ERR_NULL_PARAM;
+    if (ptr & 3) return DAT_ERR_INVALID_ALIGNMENT;
+    if (ptr + 4 > dat->data_size) return DAT_ERR_OUT_OF_BOUNDS;
+
+    *out = READ_I32(&dat->data[ptr]);
+    return DAT_SUCCESS;
+}
+
+DAT_RET dat_obj_read_i16(DatFile *dat, DatRef ptr, int16_t *out) {
+    if (dat == NULL) return DAT_ERR_NULL_PARAM;
+    if (ptr & 1) return DAT_ERR_INVALID_ALIGNMENT;
+    if (ptr + 2 > dat->data_size) return DAT_ERR_OUT_OF_BOUNDS;
+
+    *out = READ_I16(&dat->data[ptr]);
+    return DAT_SUCCESS;
+}
+
+DAT_RET dat_obj_read_i8(DatFile *dat, DatRef ptr, int8_t *out) {
+    if (dat == NULL) return DAT_ERR_NULL_PARAM;
+    if (ptr + 1 > dat->data_size) return DAT_ERR_OUT_OF_BOUNDS;
+
+    *out = (int8_t)dat->data[ptr];
+    return DAT_SUCCESS;
+}
+
+DAT_RET dat_obj_write_f32(DatFile *dat, DatRef ptr, float num) {
+    if (dat == NULL) return DAT_ERR_NULL_PARAM;
+    if (ptr & 3) return DAT_ERR_INVALID_ALIGNMENT;
+    if (ptr + 4 > dat->data_size) return DAT_ERR_OUT_OF_BOUNDS;
+    uint32_t num_int;
+    memcpy(&num_int, &num, 4);
+    WRITE_U32(&dat->data[ptr], num_int);
+    return DAT_SUCCESS;
+}
+
 DAT_RET dat_obj_write_u32(DatFile *dat, DatRef ptr, uint32_t num) {
     if (dat == NULL) return DAT_ERR_NULL_PARAM;
     if (ptr & 3) return DAT_ERR_INVALID_ALIGNMENT;
@@ -402,6 +453,33 @@ DAT_RET dat_obj_write_u8(DatFile *dat, DatRef ptr, uint8_t num) {
     if (ptr + 1 > dat->data_size) return DAT_ERR_OUT_OF_BOUNDS;
 
     dat->data[ptr] = num;
+    return DAT_SUCCESS;
+}
+
+
+DAT_RET dat_obj_write_i32(DatFile *dat, DatRef ptr, int32_t num) {
+    if (dat == NULL) return DAT_ERR_NULL_PARAM;
+    if (ptr & 3) return DAT_ERR_INVALID_ALIGNMENT;
+    if (ptr + 4 > dat->data_size) return DAT_ERR_OUT_OF_BOUNDS;
+    
+    WRITE_I32(&dat->data[ptr], num);
+    return DAT_SUCCESS;
+}
+
+DAT_RET dat_obj_write_i16(DatFile *dat, DatRef ptr, int16_t num) {
+    if (dat == NULL) return DAT_ERR_NULL_PARAM;
+    if (ptr & 1) return DAT_ERR_INVALID_ALIGNMENT;
+    if (ptr + 2 > dat->data_size) return DAT_ERR_OUT_OF_BOUNDS;
+
+    WRITE_I16(&dat->data[ptr], num);
+    return DAT_SUCCESS;
+}
+
+DAT_RET dat_obj_write_i8(DatFile *dat, DatRef ptr, int8_t num) {
+    if (dat == NULL) return DAT_ERR_NULL_PARAM;
+    if (ptr + 1 > dat->data_size) return DAT_ERR_OUT_OF_BOUNDS;
+
+    dat->data[ptr] = (uint8_t)num;
     return DAT_SUCCESS;
 }
 

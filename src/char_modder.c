@@ -80,11 +80,82 @@ typedef double F64;
 #define Key_Shift (1ull << 54)
 #define Key_Alt (1ull << 55)
 
+static const U64 key_is_printable = 0x1FFE1FFFFFFFFE;
+
+static const U8 keymap[256] = {
+    [RGFW_a] = 1,
+    [RGFW_b] = 2,
+    [RGFW_c] = 3,
+    [RGFW_d] = 4,
+    [RGFW_e] = 5,
+    [RGFW_f] = 6,
+    [RGFW_g] = 7,
+    [RGFW_h] = 8,
+    [RGFW_i] = 9,
+    [RGFW_j] = 10,
+    [RGFW_k] = 11,
+    [RGFW_l] = 12,
+    [RGFW_m] = 13,
+    [RGFW_n] = 14,
+    [RGFW_o] = 15,
+    [RGFW_p] = 16,
+    [RGFW_q] = 17,
+    [RGFW_r] = 18,
+    [RGFW_s] = 19,
+    [RGFW_t] = 20,
+    [RGFW_u] = 21,
+    [RGFW_v] = 22,
+    [RGFW_w] = 23,
+    [RGFW_x] = 24,
+    [RGFW_y] = 25,
+    [RGFW_z] = 26,
+    [RGFW_1] = 27,
+    [RGFW_2] = 28,
+    [RGFW_3] = 29,
+    [RGFW_4] = 30,
+    [RGFW_5] = 31,
+    [RGFW_6] = 32,
+    [RGFW_7] = 33,
+    [RGFW_8] = 34,
+    [RGFW_9] = 35,
+    [RGFW_0] = 36,
+    [RGFW_enter] = 37,
+    [RGFW_escape] = 38,
+    [RGFW_backSpace] = 39,
+    [RGFW_tab] = 40,
+    [RGFW_space] = 41,
+    [RGFW_minus] = 42,
+    [RGFW_equals] = 43,
+    [RGFW_bracket] = 44,
+    [RGFW_closeBracket] = 45,
+    [RGFW_backSlash] = 46,
+    [RGFW_semicolon] = 47,
+    [RGFW_apostrophe] = 48,
+    [RGFW_backtick] = 49,
+    [RGFW_comma] = 50,
+    [RGFW_period] = 51,
+    [RGFW_slash] = 52,
+    [RGFW_controlL] = 53,
+    [RGFW_controlR] = 53,
+    [RGFW_shiftL] = 54,
+    [RGFW_shiftR] = 54,
+    [RGFW_altL] = 55,
+    [RGFW_altR] = 55,
+};
+
 #define MouseButton_L (1u << 0)
 #define MouseButton_M (1u << 1)
 #define MouseButton_R (1u << 2)
 
 typedef stbtt_packedchar FontSize;
+
+static inline U64 hash_ptr(const void *ptr) { return (U64)ptr; }
+
+typedef struct TextInput {
+    char buf[64];
+    size_t len;
+    U32 cursor;
+} TextInput;
 
 typedef struct Ctx {
     // ----------------------
@@ -106,6 +177,11 @@ typedef struct Ctx {
     RGBA colour_blue;
     RGBA colour_green;
     RGBA colour_yellow;
+    
+    U64 focus_hash;
+    union {
+        TextInput text_input;
+    } focus_data;
     
     // ----------------------
     // Read Only
@@ -174,20 +250,20 @@ static inline UIR_Rect rect_split_r(UIR_Rect *r, F32 size, F32 padding) {
 }
 
 static inline UIR_Rect rect_centre_v(UIR_Rect *r, F32 size) {
-    float diff = (r->x1 - r->x0 - size) * 0.5f;
+    F32 diff = (r->x1 - r->x0 - size) * 0.5f;
     UIR_Rect out = { r->x0 + diff, r->y0, r->x1 - diff, r->y1 };
     return out;
 }
 
 static inline UIR_Rect rect_centre_h(UIR_Rect *r, F32 size) {
-    float diff = (r->y1 - r->y0 - size) * 0.5f;
+    F32 diff = (r->y1 - r->y0 - size) * 0.5f;
     UIR_Rect out = { r->x0, r->y0 + diff, r->x1, r->y1 - diff };
     return out;
 }
 
 static inline UIR_Rect rect_centre(UIR_Rect *r, F32 size_x, F32 size_y) {
-    float diff_x = (r->x1 - r->x0 - size_x) * 0.5f;
-    float diff_y = (r->y1 - r->y0 - size_y) * 0.5f;
+    F32 diff_x = (r->x1 - r->x0 - size_x) * 0.5f;
+    F32 diff_y = (r->y1 - r->y0 - size_y) * 0.5f;
     UIR_Rect out = { r->x0 + diff_x, r->y0 + diff_y, r->x1 - diff_x, r->y1 - diff_y };
     return out;
 }
@@ -216,7 +292,7 @@ enum {
 };
 
 // DOES NOT ACCOUNT FOR NEWLINES YET
-static void measure_text(float *width, float *height, FontSize *font, Text text) {
+static void measure_text(F32 *width, F32 *height, FontSize *font, Text text) {
     F32 w = 0;
     F32 y0 = 0;
     F32 y1 = 0;
@@ -226,7 +302,7 @@ static void measure_text(float *width, float *height, FontSize *font, Text text)
         stbtt_packedchar *info = &font[c];
         w += info->xadvance;
         if (info->yoff < y0) y0 = info->yoff;
-        if (info->yoff2 < y1) y1 = info->yoff2;
+        if (info->yoff2 > y1) y1 = info->yoff2;
     }
 
     *width = w;
@@ -274,8 +350,8 @@ static U32 run_button(Ctx *ctx, UIR_Rect *r) {
     U32 flags = 0;
     if (rect_contains_mouse(ctx, r)) {
         flags |= Button_Hovered;
-        if (ctx->mouse_pressed & MouseButton_L) flags |= Button_Pressed_L;
-        if (ctx->mouse_pressed & MouseButton_R) flags |= Button_Pressed_R;
+        if (ctx->mouse_pressed & MouseButton_L) { flags |= Button_Pressed_L; ctx->mouse_pressed &= ~MouseButton_L; }
+        if (ctx->mouse_pressed & MouseButton_R) { flags |= Button_Pressed_R; ctx->mouse_pressed &= ~MouseButton_R; }
         if (ctx->mouse_down & MouseButton_L) flags |= Button_Down_L;
         if (ctx->mouse_down & MouseButton_R) flags |= Button_Down_R;
     }
@@ -324,6 +400,163 @@ static void add_bg_rect(Ctx *ctx, UIR_Rect *v) {
         .fill_colour = ctx->colour_bg_l,
         .corner_radius = 5,
     }};
+}
+
+void small_memmove(char *dst, char *src, size_t size) {
+    if (dst < src) {
+        for (size_t i = 0; i < size; ++i)
+            dst[i] = src[i];
+    } else {
+        for (size_t i = 0; i < size; ++i)
+            dst[size - i - 1] = src[size - i - 1];
+    }
+}
+
+// returns true if the text has changed and places modified text in focus_data.text_input.
+static bool run_text_input(Ctx *ctx, UIR_Rect *v, U64 focus_hash, Text text) {
+    FontSize *font = ctx->font_small;
+    TextInput *ip = &ctx->focus_data.text_input;
+
+    U32 flags = run_button(ctx, v);
+
+    if ((flags & Button_Pressed) && ctx->focus_hash != focus_hash) {
+        ctx->focus_hash = focus_hash;
+        size_t len = text.len < countof(ip->buf) ? text.len : countof(ip->buf);
+        memcpy(ip->buf, text.ptr, len);
+        ip->len = len;
+    }
+    
+    U32 draw_flags = flags;
+    if (ctx->focus_hash == focus_hash) draw_flags |= Button_Hovered;
+    draw_button(ctx, v, draw_flags);
+
+    Text display_text;
+    if (ctx->focus_hash == focus_hash) {
+        display_text = (Text) { ip->buf, ip->len };
+    } else {
+        display_text = text;
+    }
+
+    F32 width, height;
+    measure_text(&width, &height, font, display_text);
+    
+    UIR_Rect actual_text_rect = *v;
+    F32 y_change = (v->y1 - v->y0 - height) / 2;
+    actual_text_rect.y0 += y_change;
+    actual_text_rect.y1 -= y_change;
+    actual_text_rect.x0 += 5;
+    
+    UIR_Rect text_rect = actual_text_rect;
+    add_text(ctx, font, &text_rect, display_text, ctx->colour_fg);
+
+    if (flags & Button_Pressed) {
+        // find closest cursor position to click
+        // DOES NOT HANDLE MULTILINE TEXT for now
+        F32 x = actual_text_rect.x0;
+        F32 y = (actual_text_rect.y0 + actual_text_rect.y1) / 2;
+        U32 nearest_cursor = 0;
+        F32 min_dist = 10000000.f;
+        U32 i = 0;
+        for (;;) {
+            F32 dx = ctx->mouse_x - x;
+            F32 dy = ctx->mouse_y - y;
+            F32 this_dist = dx*dx + dy*dy;
+            if (this_dist < min_dist) {
+                nearest_cursor = i;
+                min_dist = this_dist;
+            }
+            
+            if (i == ip->len) break;
+        
+            U8 c = ip->buf[i];
+            stbtt_packedchar *info = &font[c];
+            x += info->xadvance;
+
+            i++;
+        }
+
+        ip->cursor = nearest_cursor;
+    }
+
+    F32 text_start = actual_text_rect.x0;
+    
+    if (ctx->focus_hash == focus_hash) {
+        if (ip->cursor > ip->len)
+            ip->cursor = (U32)ip->len;
+
+        // draw cursor
+        F32 x = text_start;
+        for (U32 i = 0; i < ip->cursor; ++i) {
+            U8 c = ip->buf[i];
+            stbtt_packedchar *info = &font[c];
+            x += info->xadvance;
+        }
+        x = (F32)(U32)x;
+        ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+            .type = UIR_DRAW_SHAPE_RECT,
+            .rect = (UIR_Rect) {
+                x - 1, actual_text_rect.y1 + font['0'].yoff - 2,
+                x + 1, actual_text_rect.y1 + font['0'].yoff2 + 2,
+            },
+            .fill_colour = ctx->colour_fg,
+        }};
+            
+        // modify text
+        bool shift = ctx->key_down & Key_Shift;
+        bool ctrl = ctx->key_down & Key_Ctrl;
+        
+        for (U8 i = 0; i < ctx->raw_key_press_count; ++i) {
+            U8 ascii_key = ctx->raw_key_presses[i];
+            U64 key = 1ull << keymap[ascii_key];
+            
+            if (key & key_is_printable) {
+                if (!ctrl) {
+                    if (shift && 'a' <= ascii_key && ascii_key <= 'z') {
+                        ascii_key = ascii_key - 'a' + 'A';
+                        key = keymap[ascii_key];
+                    }
+    
+                    if (ip->len < countof(ip->buf)) {
+                        small_memmove(
+                            &ip->buf[ip->cursor + 1],
+                            &ip->buf[ip->cursor],
+                            ip->len - ip->cursor
+                        );
+                        ip->len++;
+                        ip->buf[ip->cursor++] = ascii_key;
+    
+                        return true;
+                    }
+                }
+            } else if (ascii_key == RGFW_backSpace) {
+                if (ip->cursor) {
+                    if (!ctrl) {
+                        small_memmove(
+                            &ip->buf[ip->cursor - 1],
+                            &ip->buf[ip->cursor],
+                            ip->len - ip->cursor
+                        );
+                        ip->len--;
+                        ip->cursor--;
+                        return true;
+                    } else {
+                        small_memmove(
+                            &ip->buf[0],
+                            &ip->buf[ip->cursor],
+                            ip->len - ip->cursor
+                        );
+                        ip->len -= ip->cursor;
+                        ip->cursor = 0;
+                        return true;
+                    }
+                }
+            } else if (ascii_key == RGFW_escape) {
+                ctx->focus_hash = 0;
+            }
+        }
+    }
+    
+    return false;
 }
 
 // ---------------------------
@@ -456,19 +689,114 @@ static Text i32_str(char *buf, I32 n) {
     return t;
 }
 
-static Text f32_str(char *buf, F32 n) {
+static I32 str_i32(char *buf, size_t len) {
+    if (len == 0) return 0;
+    I32 sign = 1;
+    if (*buf == '-') {
+        sign = -1;
+        buf++;
+        len--;
+    }
+    
+    I32 n = 0;
+    for (;;) {
+        if (len == 0)
+            break;
+        char c = *buf;
+        buf++;
+        len--;
+        if ('0' <= c && c <= '9')
+            n = n * 10 + (I32)(c - '0');
+    }
+    
+    n *= sign;
+    return n;
+}
+
+static F32 str_f32(const char *buf, size_t len) {
+    if (len == 0) return 0;
+    F32 sign = 1;
+    if (*buf == '-') {
+        sign = -1;
+        buf++;
+        len--;
+    }
+    
+    U64 int_before_decimal = 0;
+    for (;;) {
+        if (len == 0)
+            break;
+        char c = *buf;
+        buf++;
+        len--;
+        if ('0' <= c && c <= '9')
+            int_before_decimal = int_before_decimal * 10 + (U64)(c - '0');
+        if (c == '.')
+            break;
+    }
+    
+    static const F64 divisors[] = { 1.0, 0.1, 0.01, 0.001, 0.0001, 0.00001, 0.000001, 0.0000001 };
+    U64 int_after_decimal = 0;
+    U64 fractional_digits_count = 0;
+    for (;;) {
+        if (len == 0)
+            break;
+        char c = *buf;
+        buf++;
+        len--;
+        if ('0' <= c && c <= '9') {
+            int_after_decimal = int_after_decimal * 10 + (U64)(c - '0');
+            fractional_digits_count++;
+            if (fractional_digits_count == countof(divisors))
+                break;
+        }
+    }
+
+    F64 int_part = (F64)int_before_decimal;
+    F64 fract_part = (F64)int_after_decimal * divisors[fractional_digits_count];
+    F32 n = sign * (F32)(int_part + fract_part);
+    return n;
+}
+
+static Text f32_str(char *buf, F32 n, U32 decimal_count) {
     int class = fpclassify(n);
     Text t = { buf, 0 };
     
+    static const F32 power_of_10[] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000};
     switch (class) {
         case FP_ZERO:
         case FP_NORMAL: {
             I32 ipart = (I32)n;
             t.len = i32_str(buf, ipart).len;
             buf[t.len++] = '.';
-        
-            U32 ipart_decimal = (U32)((n - (F32)ipart) * 1000);
-            t.len += u32_str(buf+t.len, ipart_decimal).len;
+
+            if (decimal_count >= countof(power_of_10))
+                decimal_count = countof(power_of_10)-1;
+            
+            F32 dpart = n - (F32)ipart;
+            U32 m = (U32)(dpart * power_of_10[decimal_count] + 0.5f);
+
+            for (U32 i = 0; i < decimal_count; ++i) {
+                U32 d = m % 10;
+                m /= 10;
+                buf[t.len++] = '0' + (U8)d;
+            }
+
+            for (U32 i = 0; i < decimal_count/2; ++i) {
+                char a = buf[t.len - decimal_count + i];
+                char b = buf[t.len - i - 1];
+                buf[t.len - decimal_count + i] = b;
+                buf[t.len - i - 1] = a;
+            }
+            
+            // remove trailing zeroes
+            for (;;) {
+                if (t.len == 0) break;
+                if (buf[t.len-1] != '0') break;
+                t.len--;
+            }
+            // remove trailing period
+            if (t.len && buf[t.len-1] == '.') t.len--;
         } break;
         case FP_NAN: {
             memcpy(buf, "NaN", 3);
@@ -495,12 +823,20 @@ static Text f32_str(char *buf, F32 n) {
 // ---------------------------
 // Char Modder
 
+typedef enum ObjKind {
+    Obj_None = 0,
+    Obj_FighterData,
+    Obj_FighterCommonAttributes,
+} ObjKind;
+
 typedef struct Dat {
     DatFile file;
     U32 *object_open_packed;
     DatRef selected_object_offset;
+    ObjKind selected_object_kind;
     F32 hexedit_scroll;
     F32 tree_scroll;
+    F32 modify_scroll;
     char *load_path;
     char *save_path;
 } Dat;
@@ -583,6 +919,13 @@ static void run_no_open_dats(Ctx *ctx, UIR_Rect *v) {
     // startup label
     UIR_Rect hello_v = { v->x0, v->y0, v->x1, button_v.y0 };
     add_text_c(ctx, ctx->font_large, &hello_v, TEXT("SSBM Character Modder"), ctx->colour_fg);
+}
+
+static void set_selected_object(Dat *dat, DatRef object_offset, ObjKind kind) {
+    dat->selected_object_offset = object_offset;
+    dat->selected_object_kind = kind;
+    dat->hexedit_scroll = 0;
+    dat->modify_scroll = 0;
 }
 
 static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, F32 *scroll_left, U32 offset_in_parent, DatRef object_offset) {
@@ -723,9 +1066,8 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, F32 *scroll_left, U32 of
     }
 
     if (flags & Button_Pressed) {
-        dat->selected_object_offset = object_offset;
-        dat->hexedit_scroll = 0;
-        
+        set_selected_object(dat, object_offset, Obj_None);
+
         // if used the line to close this object, scroll up to object
         if (!shown && children_shown)
             dat->tree_scroll -= local_scroll;
@@ -966,6 +1308,10 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
                 UIR_blend(&text_colour, hover_colour, 0xff);
                 
                 UIR_Rect row_v = rect_split_u(&hover_v, row_h, PAD_IN);
+                add_text(ctx, ctx->font_small, &row_v, TEXT("F32: "), text_colour);
+                add_text(ctx, ctx->font_small, &row_v, f32_str(buf, pun.f32, 4), text_colour);
+                
+                row_v = rect_split_u(&hover_v, row_h, PAD_IN);
                 add_text(ctx, ctx->font_small, &row_v, TEXT("U32: "), text_colour);
                 add_text(ctx, ctx->font_small, &row_v, u32_str(buf, pun.u32), text_colour);
     
@@ -973,10 +1319,6 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
                 add_text(ctx, ctx->font_small, &row_v, TEXT("I32: "), text_colour);
                 add_text(ctx, ctx->font_small, &row_v, i32_str(buf, pun.i32), text_colour);
     
-                row_v = rect_split_u(&hover_v, row_h, PAD_IN);
-                add_text(ctx, ctx->font_small, &row_v, TEXT("F32: "), text_colour);
-                add_text(ctx, ctx->font_small, &row_v, f32_str(buf, pun.f32), text_colour);
-                
                 UIR_Rect hovered_u32_v = hovered_byte_v;
                 hovered_u32_v.x0 -= col_w * (F32)(hovered_offset - hovered_offset_t4);
                 hovered_u32_v.x1 += col_w * (F32)(hovered_offset_t4 + 3 - hovered_offset);
@@ -1071,21 +1413,248 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
     }
 }
 
+static void mod_header(Ctx *ctx, UIR_Rect *v, Text text) {
+    UIR_Rect header_v = rect_split_u(v, 50.f, PAD_IN);
+    add_text_c(ctx, ctx->font_large, &header_v, text, ctx->colour_fg);
+}
+
+static void mod_goto_subobject(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset, ObjKind kind) {
+    UIR_Rect button_v = rect_split_u(v, 20, PAD_IN);
+    button_v = rect_centre_v(&button_v, 300);
+    if (add_text_button(ctx, &button_v, text) & Button_Pressed) {
+        DatRef new_object_offset;
+        DAT_RET ret = dat_obj_read_ref(&dat->file, dat->selected_object_offset + offset, &new_object_offset);
+        if (ret == DAT_SUCCESS)
+            set_selected_object(dat, new_object_offset, kind);
+    }
+}
+
+typedef enum FieldType {
+    Field_F32,
+    Field_I32,
+
+    Field_Count,
+} FieldType;
+
+static F32 alter_field_size = 70.f;
+
+static void alter_field_f32(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, DatRef offset) {
+    F32 n;
+    dat_obj_read_f32(&dat->file, offset, &n);
+    UIR_Rect mod_v = rect_split_l(v, alter_field_size, PAD_IN);
+    char buf[32];
+    Text num_text = f32_str(buf, n, 6);
+    if (run_text_input(ctx, &mod_v, hash_ptr(text.ptr), num_text)) {
+        F32 new_n = str_f32(ctx->focus_data.text_input.buf, ctx->focus_data.text_input.len);
+        dat_obj_write_f32(&dat->file, offset, new_n);
+    }
+    v->x0 += PAD_IN;
+    v->y1 -= 4;
+    add_text(ctx, ctx->font_small, v, text, ctx->colour_fg);
+}
+
+static void alter_field_i32(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset) {
+    I32 n;
+    dat_obj_read_i32(&dat->file, offset, &n);
+    UIR_Rect mod_v = rect_split_l(v, alter_field_size, PAD_IN);
+    char buf[32];
+    Text num_text = i32_str(buf, n);
+    if (run_text_input(ctx, &mod_v, hash_ptr(text.ptr), num_text)) {
+        I32 new_n = str_i32(ctx->focus_data.text_input.buf, ctx->focus_data.text_input.len);
+        dat_obj_write_i32(&dat->file, offset, new_n);
+    }
+    v->x0 += PAD_IN;
+    v->y1 -= 4;
+    add_text(ctx, ctx->font_small, v, text, ctx->colour_fg);
+}
+
+typedef void (*AlterFn)(Ctx *, UIR_Rect *, Dat *, Text, U32);
+static AlterFn alter_field_fn_lookup[Field_Count] = {
+    alter_field_f32,
+    alter_field_i32,
+};
+
+typedef struct ObjField {
+    U32 offset;
+    FieldType type;
+    Text name;
+} ObjField;
+
+static void mod_obj_layout(Ctx *ctx, UIR_Rect *v, Dat *dat, DatSlice object, ObjField *layout, size_t count) {
+    size_t scroll = (size_t)dat->modify_scroll;
+    if (scroll > count) {
+        scroll = count;
+        dat->modify_scroll = (F32)scroll;
+    }
+
+    for (size_t i = scroll; i < count; ++i) {
+        if (v->y0 > v->y1) break;
+        UIR_Rect row_v = rect_split_u(v, 20.f, PAD_IN);
+        AlterFn fn = alter_field_fn_lookup[layout[i].type];
+        fn(ctx, &row_v, dat, layout[i].name, object.offset + layout[i].offset);
+    }
+}
+
+#define FIELD(offset, type, name) { offset, type, { name, sizeof(name)-1 } }
+
+static ObjField ObjField_FighterCommonAttributes[] = {
+    FIELD(0x00, Field_F32, "Walk initial speed"                                   ),
+    FIELD(0x04, Field_F32, "Walk acceleration"                                    ),
+    FIELD(0x08, Field_F32, "Walk max speed"                                       ),
+    FIELD(0x0C, Field_F32, "Walk animation speed"                                 ),
+    FIELD(0x10, Field_F32, "Walk mid point"                                       ),
+    FIELD(0x14, Field_F32, "Walk fast speed"                                      ),
+    FIELD(0x18, Field_F32, "Friction"                                             ),
+    FIELD(0x1C, Field_F32, "Dash initial speed"                                   ),
+    FIELD(0x20, Field_F32, "Stop turn initial speed 1"                            ),
+    FIELD(0x24, Field_F32, "Stop turn initial speed 2"                            ),
+    FIELD(0x28, Field_F32, "Run initial speed"                                    ),
+    FIELD(0x2C, Field_F32, "Run animation speed"                                  ),
+    FIELD(0x30, Field_F32, "Dash lockout direction"                               ),
+    FIELD(0x34, Field_F32, "Dash duration"                                        ),
+    FIELD(0x38, Field_F32, "Jump squat"                                           ),
+    FIELD(0x3C, Field_F32, "Jump initial horizontal speed"                        ),
+    FIELD(0x40, Field_F32, "Fullhop initial vertical speed"                       ),
+    FIELD(0x44, Field_F32, "Jump retained ground momentum factor"                 ),
+    FIELD(0x48, Field_F32, "Jump max initial horizontal speed"                    ),
+    FIELD(0x4C, Field_F32, "Shorthop initial vertical speed"                      ),
+    FIELD(0x50, Field_F32, "Double jump horizontal speed factor"                  ),
+    FIELD(0x54, Field_F32, "Double jump vertical speed factor"                    ),
+    FIELD(0x58, Field_I32, "Jump count"                                           ),
+    FIELD(0x5C, Field_F32, "Fall gravity"                                         ),
+    FIELD(0x60, Field_F32, "Fall max downwards speed"                             ),
+    FIELD(0x64, Field_F32, "Drift adjustable acceleration"                        ),
+    FIELD(0x68, Field_F32, "Drift base acceleration"                              ),
+    FIELD(0x6C, Field_F32, "Drift max speed"                                      ),
+    FIELD(0x70, Field_F32, "Drift friction"                                       ),
+    FIELD(0x74, Field_F32, "Fastfall downwards speed"                             ),
+    FIELD(0x78, Field_F32, "Max air horizontal speed"                             ),
+    FIELD(0x7C, Field_F32, "Jab 2 input window"                                   ),
+    FIELD(0x80, Field_F32, "Jab 3 input window"                                   ),
+    FIELD(0x84, Field_F32, "Turn frames until direction change"                   ),
+    FIELD(0x88, Field_F32, "Weight"                                               ),
+    FIELD(0x8C, Field_F32, "Model scale"                                          ),
+    FIELD(0x90, Field_F32, "Shield max size"                                      ),
+    FIELD(0x94, Field_F32, "Shield break vertical speed"                          ),
+    FIELD(0x98, Field_I32, "Jab rapid input window"                               ),
+    FIELD(0x9C, Field_F32, "Clank animation speed factor"                         ),
+    FIELD(0xA0, Field_I32, "Disable rng water sprinkles on-hit gfx"               ),
+    FIELD(0xA4, Field_I32, "Unknown xA4"                                          ),
+    FIELD(0xA8, Field_F32, "Ledge jump horizontal speed"                          ),
+    FIELD(0xAC, Field_F32, "Ledge jump vertical speed"                            ),
+    FIELD(0xB0, Field_F32, "Item throw speed factor"                              ),
+    FIELD(0xB4, Field_F32, "Item damage factor"                                   ),
+    FIELD(0xB8, Field_F32, "Side B retained momentum factor"                      ),
+    FIELD(0xBC, Field_F32, "Yoshi Egg Size"                                       ),
+    FIELD(0xC0, Field_F32, "Yoshi Egg Hurtbox Z1"                                 ),
+    FIELD(0xC4, Field_F32, "Yoshi Egg Hurtbox Y1"                                 ),
+    FIELD(0xC8, Field_F32, "Yoshi Egg Hurtbox X1"                                 ),
+    FIELD(0xCC, Field_F32, "Yoshi Egg Hurtbox Z2"                                 ),
+    FIELD(0xD0, Field_F32, "Yoshi Egg Hurtbox Y2"                                 ),
+    FIELD(0xD4, Field_F32, "Yoshi Egg Hurtbox X2"                                 ),
+    FIELD(0xD8, Field_F32, "Yoshi Egg Hurtbox Size"                               ),
+    FIELD(0xDC, Field_F32, "Kirby Spit Star Size"                                 ),
+    FIELD(0xE0, Field_F32, "Kirby Spit Star Damage"                               ),
+    FIELD(0xE4, Field_F32, "Normal landing lag"                                   ),
+    FIELD(0xE8, Field_F32, "NAir landing lag"                                     ),
+    FIELD(0xEC, Field_F32, "FAir landing lag"                                     ),
+    FIELD(0xF0, Field_F32, "BAir landing lag"                                     ),
+    FIELD(0xF4, Field_F32, "UAir landing lag"                                     ),
+    FIELD(0xF8, Field_F32, "DAir landing lag"                                     ),
+    FIELD(0xFC, Field_F32, "Nametag height"                                       ),
+    FIELD(0x100, Field_F32, "Walltech X offset"                                    ),
+    FIELD(0x104, Field_F32, "Walljump horizontal speed"                            ),
+    FIELD(0x108, Field_F32, "Walljump vertical speed"                              ),
+    FIELD(0x10C, Field_F32, "Ceiling Tech horizontal speed"                        ),
+    FIELD(0x110, Field_F32, "Entry platform size"                                  ),
+    FIELD(0x114, Field_F32, "Bunny hood left X"                                    ),
+    FIELD(0x118, Field_F32, "Bunny hood left Y"                                    ),
+    FIELD(0x11C, Field_F32, "Bunny hood left Z"                                    ),
+    FIELD(0x120, Field_F32, "Bunny hood right X"                                   ),
+    FIELD(0x124, Field_F32, "Bunny hood right Y"                                   ),
+    FIELD(0x128, Field_F32, "Bunny hood right Z"                                   ),
+    FIELD(0x12C, Field_F32, "Bunny hood size"                                      ),
+    FIELD(0x130, Field_F32, "Flower X"                                             ),
+    FIELD(0x134, Field_F32, "Flower Y"                                             ),
+    FIELD(0x138, Field_F32, "Flower Z"                                             ),
+    FIELD(0x13C, Field_F32, "Flower size"                                          ),
+    FIELD(0x140, Field_F32, "Screw attack KB"                                      ),
+    FIELD(0x144, Field_F32, "Screw attack size"                                    ),
+
+    // You need to have at least this speed into the wall to allow a walljump.
+    // I believe you can lose speed after and still walljump, you just need to hit this condition at some point. Weird.
+    FIELD(0x148, Field_F32, "Walljump min horizontal speed into wall"              ),
+    FIELD(0x14C, Field_F32, "Freezie frozen size"                                  ),
+    FIELD(0x150, Field_F32, "Freezie frozen X offset"                              ),
+    FIELD(0x154, Field_F32, "Freezie frozen Y speed"                               ),
+    FIELD(0x158, Field_F32, "Freezie escape Y speed"                               ),
+    FIELD(0x15C, Field_F32, "Freezie escape max X speed"                           ),
+    FIELD(0x160, Field_F32, "Respawn platform size"                                ),
+    FIELD(0x164, Field_F32, "Warp start hitbox size"                               ),
+    FIELD(0x168, Field_F32, "Unk 0x168"                                            ),
+    FIELD(0x16C, Field_I32, "Camera zoom target bone"                              ),
+    FIELD(0x170, Field_F32, "Magnified X Sway"                                     ),
+    FIELD(0x174, Field_F32, "Magnified Y Sway"                                     ),
+    FIELD(0x178, Field_F32, "Magnified Z Sway"                                     ),
+    FIELD(0x17C, Field_F32, "Footstool Y offset"                                   ),
+    
+    // TODO: turn into flags
+    FIELD(0x180, Field_I32, "Weight independent throw flags"                       ),
+};
+
+static void run_dat_modify_FighterData(Ctx *ctx, UIR_Rect *v, Dat *dat, DatSlice object) {
+    (void)object;
+    mod_header(ctx, v, TEXT("Fighter Data"));
+    mod_goto_subobject(ctx, v, dat, TEXT("Common Attributes"), 0x00, Obj_FighterCommonAttributes);
+}
+
+static void run_dat_modify_FighterCommonAttributes(Ctx *ctx, UIR_Rect *v, Dat *dat, DatSlice object) {
+    (void)object;
+    (void)dat;
+    mod_header(ctx, v, TEXT("Common Fighter Attributes"));
+    mod_obj_layout(ctx, v, dat, object, ObjField_FighterCommonAttributes, countof(ObjField_FighterCommonAttributes));
+}
+
+static void run_dat_modify(Ctx *ctx, UIR_Rect *v) {
+    Dat *dat = &open_dats[0]; // TEMP
+    
+    if (rect_contains_mouse(ctx, v)) {
+        dat->modify_scroll -= ctx->mouse_scroll * 2;
+        if (dat->modify_scroll < 0) dat->modify_scroll = 0;
+    }
+    
+    UIR_Rect mod_v = *v;
+    add_bg_rect(ctx, &mod_v);
+
+    DatSlice object;
+    DAT_RET ret = dat_obj_location(&dat->file, dat->selected_object_offset, &object);
+    if (ret != DAT_SUCCESS)
+        return;
+    
+    // TEMP
+    if (object.size == 0x6C)
+        dat->selected_object_kind = Obj_FighterData;
+
+    switch (dat->selected_object_kind) {
+        case Obj_None: break;
+        case Obj_FighterData: run_dat_modify_FighterData(ctx, &mod_v, dat, object); break;
+        case Obj_FighterCommonAttributes: run_dat_modify_FighterCommonAttributes(ctx, &mod_v, dat, object); break;
+    }
+}
+
 static void init_char_modder(Ctx *ctx) {
     (void)ctx;
     open_dat_path("/home/alex/melee/mex-mods/monkey2/balance/PlFe_bl.dat"); // TEMP
 }
 
 static void run_char_modder(Ctx *ctx) {
-    if (ctx->key_pressed & Key_Escape)
-        ctx->running = false;
-
     UIR_Rect v = { 0, 0, ctx->window_w, ctx->window_h };
     if (open_dat_count == 0)
         run_no_open_dats(ctx, &v);
     else {
         run_open_dats(ctx, &v);
         run_dat_hexedit(ctx, &v);
+        run_dat_modify(ctx, &v);
     }
 }
 
@@ -1105,68 +1674,11 @@ static Ctx ctx_struct;
 #define INIT_WINDOW_WIDTH 1280
 #define INIT_WINDOW_HEIGHT 720
 
-static const U8 keymap[256] = {
-    [RGFW_a] = 1,
-    [RGFW_b] = 2,
-    [RGFW_c] = 3,
-    [RGFW_d] = 4,
-    [RGFW_e] = 5,
-    [RGFW_f] = 6,
-    [RGFW_g] = 7,
-    [RGFW_h] = 8,
-    [RGFW_i] = 9,
-    [RGFW_j] = 10,
-    [RGFW_k] = 11,
-    [RGFW_l] = 12,
-    [RGFW_m] = 13,
-    [RGFW_n] = 14,
-    [RGFW_o] = 15,
-    [RGFW_p] = 16,
-    [RGFW_q] = 17,
-    [RGFW_r] = 18,
-    [RGFW_s] = 19,
-    [RGFW_t] = 20,
-    [RGFW_u] = 21,
-    [RGFW_v] = 22,
-    [RGFW_w] = 23,
-    [RGFW_x] = 24,
-    [RGFW_y] = 25,
-    [RGFW_z] = 26,
-    [RGFW_1] = 27,
-    [RGFW_2] = 28,
-    [RGFW_3] = 29,
-    [RGFW_4] = 30,
-    [RGFW_5] = 31,
-    [RGFW_6] = 32,
-    [RGFW_7] = 33,
-    [RGFW_8] = 34,
-    [RGFW_9] = 35,
-    [RGFW_0] = 36,
-    [RGFW_enter] = 37,
-    [RGFW_escape] = 38,
-    [RGFW_backSpace] = 39,
-    [RGFW_tab] = 40,
-    [RGFW_space] = 41,
-    [RGFW_minus] = 42,
-    [RGFW_equals] = 43,
-    [RGFW_bracket] = 44,
-    [RGFW_closeBracket] = 45,
-    [RGFW_backSlash] = 46,
-    [RGFW_semicolon] = 47,
-    [RGFW_apostrophe] = 48,
-    [RGFW_backtick] = 49,
-    [RGFW_comma] = 50,
-    [RGFW_period] = 51,
-    [RGFW_slash] = 52,
-    [RGFW_controlL] = 53,
-    [RGFW_controlR] = 53,
-    [RGFW_shiftL] = 54,
-    [RGFW_shiftR] = 54,
-    [RGFW_altL] = 55,
-    [RGFW_altR] = 55,
-};
-
 int main(void) {
+    F32 f = 1.4f;
+    char buf[32];
+    f32_str(buf, f, 6);
+
     // ---------------------------
     // Load fonts
     {
@@ -1240,7 +1752,6 @@ int main(void) {
         exit(1);
     }
     ctx->uir->clear_colour = ctx->colour_bg;
-    
 
     // ---------------------------
     // Run event loop
@@ -1268,7 +1779,7 @@ int main(void) {
                 ctx->key_pressed |= 1ull << flag_idx;
                 ctx->key_down |= 1ull << flag_idx;
                 if (ctx->raw_key_press_count < countof(ctx->raw_key_presses))
-                    ctx->raw_key_presses[ctx->raw_key_press_count++] = event.key.sym;
+                    ctx->raw_key_presses[ctx->raw_key_press_count++] = event.key.value;
             } else if (event.type == RGFW_keyReleased) {
                 U8 flag_idx = keymap[event.key.value];
                 ctx->key_down &= ~(1ull << flag_idx);
@@ -1291,14 +1802,15 @@ int main(void) {
                 blit = true;
             }
         }
-
-        // ---------------------------
-        // Create ctx
-
+        
         // Timer r = timer_start();
         run_char_modder(ctx);
         // timer_elapsed(&r, "update");
         
+        // if mouse press was unhandled, unfocus
+        if (ctx->mouse_pressed & MouseButton_L)
+            ctx->focus_hash = 0;
+
         // Timer t = timer_start();
         U32 redrawn = UIR_draw(ctx->uir, ctx->drawcmds, ctx->drawcmd_count);
         

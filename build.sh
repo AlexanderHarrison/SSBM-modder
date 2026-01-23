@@ -26,9 +26,9 @@ if [ ! -f build/uir.o ]; then
     /usr/bin/c99 -O2 -c src/uir.c -o build/uir.o
 fi
 
-if [ ! -f build/dat.o ]; then
+# if [ ! -f build/dat.o ]; then
     /usr/bin/c99 -O2 -c src/dat.c -o build/dat.o
-fi
+# fi
 
 if [ ! -f build/font.o ]; then
     objcopy -I binary Vera.ttf -O elf64-x86-64 --redefine-sym _binary_Vera_ttf_start=font_ttf build/font.o

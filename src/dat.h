@@ -132,13 +132,21 @@ DAT_RET dat_obj_set_ref(DatFile *dat, DatRef from, DatRef to);
 DAT_RET dat_obj_remove_ref(DatFile *dat, DatRef from);
 DAT_RET dat_obj_read_ref(DatFile *dat, DatRef ptr, DatRef *out);
 
+DAT_RET dat_obj_read_f32(DatFile *dat, DatRef ptr, float *out);
 DAT_RET dat_obj_read_u32(DatFile *dat, DatRef ptr, uint32_t *out);
 DAT_RET dat_obj_read_u16(DatFile *dat, DatRef ptr, uint16_t *out);
 DAT_RET dat_obj_read_u8(DatFile *dat, DatRef ptr, uint8_t *out);
+DAT_RET dat_obj_read_i32(DatFile *dat, DatRef ptr, int32_t *out);
+DAT_RET dat_obj_read_i16(DatFile *dat, DatRef ptr, int16_t *out);
+DAT_RET dat_obj_read_i8(DatFile *dat, DatRef ptr, int8_t *out);
 
+DAT_RET dat_obj_write_f32(DatFile *dat, DatRef ptr, float num);
 DAT_RET dat_obj_write_u32(DatFile *dat, DatRef ptr, uint32_t num);
 DAT_RET dat_obj_write_u16(DatFile *dat, DatRef ptr, uint16_t num);
 DAT_RET dat_obj_write_u8(DatFile *dat, DatRef ptr, uint8_t num);
+DAT_RET dat_obj_write_i32(DatFile *dat, DatRef ptr, int32_t num);
+DAT_RET dat_obj_write_i16(DatFile *dat, DatRef ptr, int16_t num);
+DAT_RET dat_obj_write_i8(DatFile *dat, DatRef ptr, int8_t num);
 
 // Places the ptr and size of the object containing the passed ptr in out.
 // Returns DAT_NOT_FOUND if a surrounding object is not found.
