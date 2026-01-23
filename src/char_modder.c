@@ -24,6 +24,16 @@ typedef int64_t I64;
 typedef float F32;
 typedef double F64;
 
+#define TEXT(s) (Text) { .ptr = s, .len = sizeof(s)-1 }
+
+// TODO: is this really necessary? When in Rome...
+typedef struct Text {
+    const char *ptr;
+    size_t len;
+} Text;
+
+#include "object_desc.c"
+
 #define Key_A (1ull << 1)
 #define Key_B (1ull << 2)
 #define Key_C (1ull << 3)
@@ -211,14 +221,6 @@ typedef struct Ctx {
 
     RGFW_mouseIcons cursor_icon_prev;
 } Ctx;
-
-#define TEXT(s) (Text) { .ptr = s, .len = sizeof(s)-1 }
-
-// TODO: is this really necessary? When in Rome...
-typedef struct Text {
-    const char *ptr;
-    size_t len;
-} Text;
 
 // ---------------------------
 // UI stuff
@@ -823,17 +825,11 @@ static Text f32_str(char *buf, F32 n, U32 decimal_count) {
 // ---------------------------
 // Char Modder
 
-typedef enum ObjKind {
-    Obj_None = 0,
-    Obj_FighterData,
-    Obj_FighterCommonAttributes,
-} ObjKind;
-
 typedef struct Dat {
     DatFile file;
     U32 *object_open_packed;
+    Obj **object_kinds;
     DatRef selected_object_offset;
-    ObjKind selected_object_kind;
     F32 hexedit_scroll;
     F32 tree_scroll;
     F32 modify_scroll;
@@ -851,9 +847,63 @@ static void close_dat(Dat *dat) {
     free(dat->load_path);
     free(dat->save_path);
     free(dat->object_open_packed);
+    free(dat->object_kinds);
     memset(dat, 0, sizeof(*dat));
     memmove(dat, dat+1, (size_t)(open_dats + open_dat_count - dat - 1) * sizeof(*dat));
     open_dat_count--;
+}
+
+static U32 get_object_idx(Dat *dat, DatRef object_offset) {
+    // TODO: binary search
+    U32 object_idx = 0xFFFFFFFF;
+    for (U32 i = 0; i < dat->file.object_count; ++i) {
+        if (dat->file.objects[i] == object_offset) {
+            object_idx = i;
+            break;
+        }
+    }
+    return object_idx;
+}
+
+void set_object_kind(Dat *dat, U32 object_offset, ObjKind kind) {
+    Obj *obj = obj_struct_from_kind[kind];
+    if (obj == NULL)
+        return;
+
+    U32 object_idx = get_object_idx(dat, object_offset);
+    if (object_idx == 0xFFFFFFFF) return;
+    
+    // TODO: what should happen with different types?
+    // What should happen with bad sizes?
+    if (dat->object_kinds[object_idx] != NULL) return;
+
+    dat->object_kinds[object_idx] = obj;
+    for (size_t i = 0; i < obj->field_count; ++i) {
+        ObjField *field = &obj->fields[i];
+        Obj *child_obj = obj_struct_from_kind[field->kind];
+        if (child_obj) {
+            DatRef ref;
+            DAT_RET ret = dat_obj_read_ref(&dat->file, object_offset + field->offset, &ref);
+            if (ret == DAT_SUCCESS)
+                set_object_kind(dat, ref, field->kind);
+        }
+    }
+}
+
+bool starts_with(Text text, Text prefix) {
+    return text.len >= prefix.len && memcmp(text.ptr, prefix.ptr, prefix.len) == 0;
+}
+
+static void autodetermine_root_kinds(Dat *dat) {
+    for (U32 i = 0; i < dat->file.root_count; ++i) {
+        DatRootInfo *root_info = &dat->file.root_info[i];
+        const char *name_cstr = dat->file.symbols + root_info->symbol_offset;
+        Text name = { name_cstr, strlen(name_cstr) };
+        
+        if (starts_with(name, TEXT("ftData"))) {
+            set_object_kind(dat, root_info->data_offset, ObjKind_FighterData);
+        }
+    }
 }
 
 static Dat *open_dat_path(const char *path) {
@@ -890,12 +940,15 @@ static Dat *open_dat_path(const char *path) {
     }
     
     dat->load_path = strdup(path);
-    U32 count = (dat->file.object_count + 31) / 32; 
-    dat->object_open_packed = calloc(count, sizeof(U32));
+    U32 packed_u32_count = (dat->file.object_count + 31) / 32; 
+    dat->object_open_packed = calloc(packed_u32_count, sizeof(U32));
+    dat->object_kinds = calloc(dat->file.object_count, sizeof(*dat->object_kinds));
     
+    autodetermine_root_kinds(dat);
+
     open_dat_count++;
     return dat;
-    
+
     finish_open_dat:
     if (file)
         fclose(file);
@@ -921,9 +974,8 @@ static void run_no_open_dats(Ctx *ctx, UIR_Rect *v) {
     add_text_c(ctx, ctx->font_large, &hello_v, TEXT("SSBM Character Modder"), ctx->colour_fg);
 }
 
-static void set_selected_object(Dat *dat, DatRef object_offset, ObjKind kind) {
+static void set_selected_object(Dat *dat, DatRef object_offset) {
     dat->selected_object_offset = object_offset;
-    dat->selected_object_kind = kind;
     dat->hexedit_scroll = 0;
     dat->modify_scroll = 0;
 }
@@ -935,22 +987,24 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, F32 *scroll_left, U32 of
     F32 local_scroll = *scroll_left;
     bool shown = *scroll_left <= 0;
     *scroll_left -= 1;
-
-    // TODO: binary search
-    U32 object_idx = 0xFFFFFFFF;
-    for (U32 i = 0; i < dat->file.object_count; ++i) {
-        if (dat->file.objects[i] == object_offset) {
-            object_idx = i;
-            break;
-        }
-    }
+    
+    U32 object_idx = get_object_idx(dat, object_offset);
     if (object_idx == 0xFFFFFFFF)
         return;
 
     UIR_Rect row_v;
-    if (shown)
+    if (shown) {
         row_v = rect_split_u(v, 15.f, PAD_IN);
-    else
+
+        // draw row background
+        if (rect_contains_mouse(ctx, &row_v)) {
+            ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+                .type = UIR_DRAW_SHAPE_RECT,
+                .rect = row_v,
+                .fill_colour = ctx->colour_bg,
+            }};
+        }
+    } else
         row_v = rect_split_u(v, 0, 0);
 
     U32 object_size = 0;
@@ -1003,7 +1057,8 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, F32 *scroll_left, U32 of
     // print info
     if (shown) {
         UIR_Rect text_v = row_v;
-    
+        text_v.y1 -= 2;
+
         // find text colour
         bool selected = dat->selected_object_offset == object_offset;
     
@@ -1037,6 +1092,15 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, F32 *scroll_left, U32 of
             Text offset_text = hex_str(buf, object_offset);
             add_text(ctx, ctx->font_small, &text_v, offset_text, ctx->colour_mid_d);
         }
+        
+        // print object type
+        {
+            Obj* obj = dat->object_kinds[object_idx];
+            if (obj) {
+                Text name = obj->name;
+                add_text(ctx, ctx->font_small, &text_v, name, ctx->colour_mid_d);
+            }
+        }
     }
     
     bool children_shown = *scroll_left <= 0;
@@ -1066,7 +1130,7 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, F32 *scroll_left, U32 of
     }
 
     if (flags & Button_Pressed) {
-        set_selected_object(dat, object_offset, Obj_None);
+        set_selected_object(dat, object_offset);
 
         // if used the line to close this object, scroll up to object
         if (!shown && children_shown)
@@ -1413,35 +1477,12 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
     }
 }
 
-static void mod_header(Ctx *ctx, UIR_Rect *v, Text text) {
-    UIR_Rect header_v = rect_split_u(v, 50.f, PAD_IN);
-    add_text_c(ctx, ctx->font_large, &header_v, text, ctx->colour_fg);
-}
+static const F32 modify_field_size = 70.f;
 
-static void mod_goto_subobject(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset, ObjKind kind) {
-    UIR_Rect button_v = rect_split_u(v, 20, PAD_IN);
-    button_v = rect_centre_v(&button_v, 300);
-    if (add_text_button(ctx, &button_v, text) & Button_Pressed) {
-        DatRef new_object_offset;
-        DAT_RET ret = dat_obj_read_ref(&dat->file, dat->selected_object_offset + offset, &new_object_offset);
-        if (ret == DAT_SUCCESS)
-            set_selected_object(dat, new_object_offset, kind);
-    }
-}
-
-typedef enum FieldType {
-    Field_F32,
-    Field_I32,
-
-    Field_Count,
-} FieldType;
-
-static F32 alter_field_size = 70.f;
-
-static void alter_field_f32(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, DatRef offset) {
+static void modify_f32(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, DatRef offset) {
     F32 n;
     dat_obj_read_f32(&dat->file, offset, &n);
-    UIR_Rect mod_v = rect_split_l(v, alter_field_size, PAD_IN);
+    UIR_Rect mod_v = rect_split_l(v, modify_field_size, PAD_IN);
     char buf[32];
     Text num_text = f32_str(buf, n, 6);
     if (run_text_input(ctx, &mod_v, hash_ptr(text.ptr), num_text)) {
@@ -1453,10 +1494,10 @@ static void alter_field_f32(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, DatRef o
     add_text(ctx, ctx->font_small, v, text, ctx->colour_fg);
 }
 
-static void alter_field_i32(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset) {
+static void modify_i32(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset) {
     I32 n;
     dat_obj_read_i32(&dat->file, offset, &n);
-    UIR_Rect mod_v = rect_split_l(v, alter_field_size, PAD_IN);
+    UIR_Rect mod_v = rect_split_l(v, modify_field_size, PAD_IN);
     char buf[32];
     Text num_text = i32_str(buf, n);
     if (run_text_input(ctx, &mod_v, hash_ptr(text.ptr), num_text)) {
@@ -1468,152 +1509,23 @@ static void alter_field_i32(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offs
     add_text(ctx, ctx->font_small, v, text, ctx->colour_fg);
 }
 
+static void modify_subobject(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset) {
+    UIR_Rect button_v = rect_centre_v(v, 300);
+    if (add_text_button(ctx, &button_v, text) & Button_Pressed) {
+        DatRef new_object_offset;
+        DAT_RET ret = dat_obj_read_ref(&dat->file, offset, &new_object_offset);
+        if (ret == DAT_SUCCESS)
+            set_selected_object(dat, new_object_offset);
+    }
+}
+
 typedef void (*AlterFn)(Ctx *, UIR_Rect *, Dat *, Text, U32);
-static AlterFn alter_field_fn_lookup[Field_Count] = {
-    alter_field_f32,
-    alter_field_i32,
+static AlterFn modify_obj_lookup[ObjKind_Count] = {
+    modify_f32,
+    modify_i32,
+    modify_subobject, // FighterData
+    modify_subobject, // FighterCommonAttributes
 };
-
-typedef struct ObjField {
-    U32 offset;
-    FieldType type;
-    Text name;
-} ObjField;
-
-static void mod_obj_layout(Ctx *ctx, UIR_Rect *v, Dat *dat, DatSlice object, ObjField *layout, size_t count) {
-    size_t scroll = (size_t)dat->modify_scroll;
-    if (scroll > count) {
-        scroll = count;
-        dat->modify_scroll = (F32)scroll;
-    }
-
-    for (size_t i = scroll; i < count; ++i) {
-        if (v->y0 > v->y1) break;
-        UIR_Rect row_v = rect_split_u(v, 20.f, PAD_IN);
-        AlterFn fn = alter_field_fn_lookup[layout[i].type];
-        fn(ctx, &row_v, dat, layout[i].name, object.offset + layout[i].offset);
-    }
-}
-
-#define FIELD(offset, type, name) { offset, type, { name, sizeof(name)-1 } }
-
-static ObjField ObjField_FighterCommonAttributes[] = {
-    FIELD(0x00, Field_F32, "Walk initial speed"                                   ),
-    FIELD(0x04, Field_F32, "Walk acceleration"                                    ),
-    FIELD(0x08, Field_F32, "Walk max speed"                                       ),
-    FIELD(0x0C, Field_F32, "Walk animation speed"                                 ),
-    FIELD(0x10, Field_F32, "Walk mid point"                                       ),
-    FIELD(0x14, Field_F32, "Walk fast speed"                                      ),
-    FIELD(0x18, Field_F32, "Friction"                                             ),
-    FIELD(0x1C, Field_F32, "Dash initial speed"                                   ),
-    FIELD(0x20, Field_F32, "Stop turn initial speed 1"                            ),
-    FIELD(0x24, Field_F32, "Stop turn initial speed 2"                            ),
-    FIELD(0x28, Field_F32, "Run initial speed"                                    ),
-    FIELD(0x2C, Field_F32, "Run animation speed"                                  ),
-    FIELD(0x30, Field_F32, "Dash lockout direction"                               ),
-    FIELD(0x34, Field_F32, "Dash duration"                                        ),
-    FIELD(0x38, Field_F32, "Jump squat"                                           ),
-    FIELD(0x3C, Field_F32, "Jump initial horizontal speed"                        ),
-    FIELD(0x40, Field_F32, "Fullhop initial vertical speed"                       ),
-    FIELD(0x44, Field_F32, "Jump retained ground momentum factor"                 ),
-    FIELD(0x48, Field_F32, "Jump max initial horizontal speed"                    ),
-    FIELD(0x4C, Field_F32, "Shorthop initial vertical speed"                      ),
-    FIELD(0x50, Field_F32, "Double jump horizontal speed factor"                  ),
-    FIELD(0x54, Field_F32, "Double jump vertical speed factor"                    ),
-    FIELD(0x58, Field_I32, "Jump count"                                           ),
-    FIELD(0x5C, Field_F32, "Fall gravity"                                         ),
-    FIELD(0x60, Field_F32, "Fall max downwards speed"                             ),
-    FIELD(0x64, Field_F32, "Drift adjustable acceleration"                        ),
-    FIELD(0x68, Field_F32, "Drift base acceleration"                              ),
-    FIELD(0x6C, Field_F32, "Drift max speed"                                      ),
-    FIELD(0x70, Field_F32, "Drift friction"                                       ),
-    FIELD(0x74, Field_F32, "Fastfall downwards speed"                             ),
-    FIELD(0x78, Field_F32, "Max air horizontal speed"                             ),
-    FIELD(0x7C, Field_F32, "Jab 2 input window"                                   ),
-    FIELD(0x80, Field_F32, "Jab 3 input window"                                   ),
-    FIELD(0x84, Field_F32, "Turn frames until direction change"                   ),
-    FIELD(0x88, Field_F32, "Weight"                                               ),
-    FIELD(0x8C, Field_F32, "Model scale"                                          ),
-    FIELD(0x90, Field_F32, "Shield max size"                                      ),
-    FIELD(0x94, Field_F32, "Shield break vertical speed"                          ),
-    FIELD(0x98, Field_I32, "Jab rapid input window"                               ),
-    FIELD(0x9C, Field_F32, "Clank animation speed factor"                         ),
-    FIELD(0xA0, Field_I32, "Disable rng water sprinkles on-hit gfx"               ),
-    FIELD(0xA4, Field_I32, "Unknown xA4"                                          ),
-    FIELD(0xA8, Field_F32, "Ledge jump horizontal speed"                          ),
-    FIELD(0xAC, Field_F32, "Ledge jump vertical speed"                            ),
-    FIELD(0xB0, Field_F32, "Item throw speed factor"                              ),
-    FIELD(0xB4, Field_F32, "Item damage factor"                                   ),
-    FIELD(0xB8, Field_F32, "Side B retained momentum factor"                      ),
-    FIELD(0xBC, Field_F32, "Yoshi Egg Size"                                       ),
-    FIELD(0xC0, Field_F32, "Yoshi Egg Hurtbox Z1"                                 ),
-    FIELD(0xC4, Field_F32, "Yoshi Egg Hurtbox Y1"                                 ),
-    FIELD(0xC8, Field_F32, "Yoshi Egg Hurtbox X1"                                 ),
-    FIELD(0xCC, Field_F32, "Yoshi Egg Hurtbox Z2"                                 ),
-    FIELD(0xD0, Field_F32, "Yoshi Egg Hurtbox Y2"                                 ),
-    FIELD(0xD4, Field_F32, "Yoshi Egg Hurtbox X2"                                 ),
-    FIELD(0xD8, Field_F32, "Yoshi Egg Hurtbox Size"                               ),
-    FIELD(0xDC, Field_F32, "Kirby Spit Star Size"                                 ),
-    FIELD(0xE0, Field_F32, "Kirby Spit Star Damage"                               ),
-    FIELD(0xE4, Field_F32, "Normal landing lag"                                   ),
-    FIELD(0xE8, Field_F32, "NAir landing lag"                                     ),
-    FIELD(0xEC, Field_F32, "FAir landing lag"                                     ),
-    FIELD(0xF0, Field_F32, "BAir landing lag"                                     ),
-    FIELD(0xF4, Field_F32, "UAir landing lag"                                     ),
-    FIELD(0xF8, Field_F32, "DAir landing lag"                                     ),
-    FIELD(0xFC, Field_F32, "Nametag height"                                       ),
-    FIELD(0x100, Field_F32, "Walltech X offset"                                    ),
-    FIELD(0x104, Field_F32, "Walljump horizontal speed"                            ),
-    FIELD(0x108, Field_F32, "Walljump vertical speed"                              ),
-    FIELD(0x10C, Field_F32, "Ceiling Tech horizontal speed"                        ),
-    FIELD(0x110, Field_F32, "Entry platform size"                                  ),
-    FIELD(0x114, Field_F32, "Bunny hood left X"                                    ),
-    FIELD(0x118, Field_F32, "Bunny hood left Y"                                    ),
-    FIELD(0x11C, Field_F32, "Bunny hood left Z"                                    ),
-    FIELD(0x120, Field_F32, "Bunny hood right X"                                   ),
-    FIELD(0x124, Field_F32, "Bunny hood right Y"                                   ),
-    FIELD(0x128, Field_F32, "Bunny hood right Z"                                   ),
-    FIELD(0x12C, Field_F32, "Bunny hood size"                                      ),
-    FIELD(0x130, Field_F32, "Flower X"                                             ),
-    FIELD(0x134, Field_F32, "Flower Y"                                             ),
-    FIELD(0x138, Field_F32, "Flower Z"                                             ),
-    FIELD(0x13C, Field_F32, "Flower size"                                          ),
-    FIELD(0x140, Field_F32, "Screw attack KB"                                      ),
-    FIELD(0x144, Field_F32, "Screw attack size"                                    ),
-
-    // You need to have at least this speed into the wall to allow a walljump.
-    // I believe you can lose speed after and still walljump, you just need to hit this condition at some point. Weird.
-    FIELD(0x148, Field_F32, "Walljump min horizontal speed into wall"              ),
-    FIELD(0x14C, Field_F32, "Freezie frozen size"                                  ),
-    FIELD(0x150, Field_F32, "Freezie frozen X offset"                              ),
-    FIELD(0x154, Field_F32, "Freezie frozen Y speed"                               ),
-    FIELD(0x158, Field_F32, "Freezie escape Y speed"                               ),
-    FIELD(0x15C, Field_F32, "Freezie escape max X speed"                           ),
-    FIELD(0x160, Field_F32, "Respawn platform size"                                ),
-    FIELD(0x164, Field_F32, "Warp start hitbox size"                               ),
-    FIELD(0x168, Field_F32, "Unk 0x168"                                            ),
-    FIELD(0x16C, Field_I32, "Camera zoom target bone"                              ),
-    FIELD(0x170, Field_F32, "Magnified X Sway"                                     ),
-    FIELD(0x174, Field_F32, "Magnified Y Sway"                                     ),
-    FIELD(0x178, Field_F32, "Magnified Z Sway"                                     ),
-    FIELD(0x17C, Field_F32, "Footstool Y offset"                                   ),
-    
-    // TODO: turn into flags
-    FIELD(0x180, Field_I32, "Weight independent throw flags"                       ),
-};
-
-static void run_dat_modify_FighterData(Ctx *ctx, UIR_Rect *v, Dat *dat, DatSlice object) {
-    (void)object;
-    mod_header(ctx, v, TEXT("Fighter Data"));
-    mod_goto_subobject(ctx, v, dat, TEXT("Common Attributes"), 0x00, Obj_FighterCommonAttributes);
-}
-
-static void run_dat_modify_FighterCommonAttributes(Ctx *ctx, UIR_Rect *v, Dat *dat, DatSlice object) {
-    (void)object;
-    (void)dat;
-    mod_header(ctx, v, TEXT("Common Fighter Attributes"));
-    mod_obj_layout(ctx, v, dat, object, ObjField_FighterCommonAttributes, countof(ObjField_FighterCommonAttributes));
-}
 
 static void run_dat_modify(Ctx *ctx, UIR_Rect *v) {
     Dat *dat = &open_dats[0]; // TEMP
@@ -1630,15 +1542,28 @@ static void run_dat_modify(Ctx *ctx, UIR_Rect *v) {
     DAT_RET ret = dat_obj_location(&dat->file, dat->selected_object_offset, &object);
     if (ret != DAT_SUCCESS)
         return;
-    
-    // TEMP
-    if (object.size == 0x6C)
-        dat->selected_object_kind = Obj_FighterData;
 
-    switch (dat->selected_object_kind) {
-        case Obj_None: break;
-        case Obj_FighterData: run_dat_modify_FighterData(ctx, &mod_v, dat, object); break;
-        case Obj_FighterCommonAttributes: run_dat_modify_FighterCommonAttributes(ctx, &mod_v, dat, object); break;
+    U32 object_idx = get_object_idx(dat, object.offset);
+    if (object_idx == 0xFFFFFFFF)
+        return;
+
+    Obj *obj = dat->object_kinds[object_idx];
+    if (obj) {
+        UIR_Rect header_v = rect_split_u(v, 50.f, PAD_IN);
+        add_text_c(ctx, ctx->font_large, &header_v, obj->name, ctx->colour_fg);
+
+        size_t scroll = (size_t)dat->modify_scroll;
+        if (scroll > obj->field_count) {
+            scroll = obj->field_count;
+            dat->modify_scroll = (F32)scroll;
+        }
+
+        for (size_t i = scroll; i < obj->field_count; ++i) {
+            if (v->y0 > v->y1) break;
+            UIR_Rect row_v = rect_split_u(v, 20.f, PAD_IN);
+            AlterFn fn = modify_obj_lookup[obj->fields[i].kind];
+            fn(ctx, &row_v, dat, obj->fields[i].name, object.offset + obj->fields[i].offset);
+        }
     }
 }
 
