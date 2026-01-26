@@ -1097,8 +1097,11 @@ static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, F32 *scroll_left, U32 of
         {
             Obj* obj = dat->object_kinds[object_idx];
             if (obj) {
+                F32 width, height;
                 Text name = obj->name;
-                add_text(ctx, ctx->font_small, &text_v, name, ctx->colour_mid_d);
+                measure_text(&width, &height, ctx->font_small, name);
+                text_v.x0 = text_v.x1 - width;
+                add_text(ctx, ctx->font_small, &text_v, name, ctx->colour_fg);
             }
         }
     }
@@ -1158,7 +1161,7 @@ static void run_open_dats(Ctx *ctx, UIR_Rect *v) {
     }
     
     // Object tree
-    UIR_Rect obj_tree_v = rect_split_l(v, 300.f, PAD_IN);
+    UIR_Rect obj_tree_v = rect_split_l(v, 350.f, PAD_IN);
     add_bg_rect(ctx, &obj_tree_v);
     
     if (rect_contains_mouse(ctx, &obj_tree_v)) {
@@ -1335,13 +1338,9 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
         // check if hovering a pointer to another object
         bool hovering_ptr = false;
         if (hovered_offset_t4 + 4 <= data_end_offset) {
-            DatRef hovered_obj;
-            DAT_RET ret = dat_obj_read_ref(&dat->file, hovered_offset_t4, &hovered_obj);
-            if (ret == DAT_SUCCESS) {
-                uint32_t reloc_idx = dat_file_reloc_idx(&dat->file, hovered_obj);
-                if (reloc_idx < dat->file.reloc_count && dat->file.reloc_targets[reloc_idx] == hovered_obj) {
-                    hovering_ptr = true;
-                }
+            uint32_t reloc_idx = dat_file_reloc_idx(&dat->file, hovered_offset_t4);
+            if (reloc_idx < dat->file.reloc_count && dat->file.reloc_targets[reloc_idx] == hovered_offset_t4) {
+                hovering_ptr = true;
             }
         }
         
@@ -1509,6 +1508,21 @@ static void modify_i32(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset) {
     add_text(ctx, ctx->font_small, v, text, ctx->colour_fg);
 }
 
+static void modify_string(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset) {
+    (void)text;
+
+    v->x0 += PAD_IN;
+    v->y1 -= 4;
+
+    DatRef string_offset;
+    DAT_RET ret = dat_obj_read_ref(&dat->file, offset, &string_offset);
+    if (ret == DAT_SUCCESS) {
+        U8 *cstr = &dat->file.data[string_offset];
+        Text string = { cstr, strlen((char*)cstr) };
+        add_text(ctx, ctx->font_small, v, string, ctx->colour_fg);
+    }
+}
+
 static void modify_subobject(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset) {
     UIR_Rect button_v = rect_centre_v(v, 300);
     if (add_text_button(ctx, &button_v, text) & Button_Pressed) {
@@ -1519,12 +1533,74 @@ static void modify_subobject(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 off
     }
 }
 
+static void modify_fighter_action(Ctx *ctx, UIR_Rect *v, Dat *dat, Text text, U32 offset) {
+}
+
 typedef void (*AlterFn)(Ctx *, UIR_Rect *, Dat *, Text, U32);
-static AlterFn modify_obj_lookup[ObjKind_Count] = {
+static AlterFn modify_field_lookup[ObjKind_Count] = {
     modify_f32,
     modify_i32,
+    modify_string,
     modify_subobject, // FighterData
     modify_subobject, // FighterCommonAttributes
+    modify_subobject, // FighterActionTable
+    modify_fighter_action, // FighterAction
+};
+
+static void modify_header(Ctx *ctx, UIR_Rect *v, Obj *obj) {
+    UIR_Rect header_v = rect_split_u(v, 50.f, PAD_IN);
+    add_text_c(ctx, ctx->font_large, &header_v, obj->name, ctx->colour_fg);
+}
+
+static void modify_clamp_scroll(Dat *dat, U32 max) {
+    U32 scroll = (U32)dat->modify_scroll;
+    if (scroll > max) {
+        scroll = max;
+        dat->modify_scroll = (F32)scroll;
+    }
+}
+
+static UIR_Rect modify_row(UIR_Rect *v) {
+    return rect_split_u(v, 20.f, PAD_IN);
+}
+
+static void modify_rows(Ctx *ctx, UIR_Rect *v, Dat *dat, Obj *obj, DatSlice location) {
+    modify_header(ctx, v, obj);
+    modify_clamp_scroll(dat, (U32)obj->field_count);
+
+    for (U32 i = (U32)dat->modify_scroll; i < obj->field_count; ++i) {
+        if (v->y0 > v->y1) break;
+        UIR_Rect row_v = modify_row(v);
+        AlterFn fn = modify_field_lookup[obj->fields[i].kind];
+        fn(ctx, &row_v, dat, obj->fields[i].name, location.offset + obj->fields[i].offset);
+    }
+}
+
+static void modify_fighter_action_table(Ctx *ctx, UIR_Rect *v, Dat *dat, Obj *obj, DatSlice location) {
+    U32 action_count = location.size / 0x18;
+
+    modify_header(ctx, v, obj);
+    modify_clamp_scroll(dat, action_count);
+
+    for (U32 i = (U32)dat->modify_scroll; i < action_count; ++i) {
+        if (v->y0 > v->y1) break;
+        UIR_Rect row_v = modify_row(v);
+        AlterFn fn = modify_field_lookup[ObjKind_FighterAction];
+        fn(ctx, &row_v, dat, obj->fields[i].name, location.offset + obj->fields[i].offset);
+    }
+
+    // TODO
+}
+
+typedef void (*ModifyFn)(Ctx *, UIR_Rect *, Dat *, Obj *, DatSlice);
+static ModifyFn modify_obj_lookup[ObjKind_Count] = {
+    NULL,
+    NULL,
+    NULL,
+    modify_rows, // FighterData
+    modify_rows, // FighterCommonAttributes
+    modify_fighter_action_table, // FighterActionTable
+    NULL, // ActionTable
 };
 
 static void run_dat_modify(Ctx *ctx, UIR_Rect *v) {
@@ -1549,21 +1625,8 @@ static void run_dat_modify(Ctx *ctx, UIR_Rect *v) {
 
     Obj *obj = dat->object_kinds[object_idx];
     if (obj) {
-        UIR_Rect header_v = rect_split_u(v, 50.f, PAD_IN);
-        add_text_c(ctx, ctx->font_large, &header_v, obj->name, ctx->colour_fg);
-
-        size_t scroll = (size_t)dat->modify_scroll;
-        if (scroll > obj->field_count) {
-            scroll = obj->field_count;
-            dat->modify_scroll = (F32)scroll;
-        }
-
-        for (size_t i = scroll; i < obj->field_count; ++i) {
-            if (v->y0 > v->y1) break;
-            UIR_Rect row_v = rect_split_u(v, 20.f, PAD_IN);
-            AlterFn fn = modify_obj_lookup[obj->fields[i].kind];
-            fn(ctx, &row_v, dat, obj->fields[i].name, object.offset + obj->fields[i].offset);
-        }
+        ModifyFn fn = modify_obj_lookup[obj->kind];
+        fn(ctx, v, dat, obj, object);
     }
 }
 

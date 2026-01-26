@@ -1,9 +1,12 @@
 typedef enum ObjKind {
     ObjKind_F32,
     ObjKind_I32,
+    ObjKind_String,
 
     ObjKind_FighterData,
     ObjKind_FighterCommonAttributes,
+    ObjKind_FighterActionTable,
+    ObjKind_FighterAction,
     
     ObjKind_Count,
 } ObjKind;
@@ -17,13 +20,14 @@ typedef struct ObjField {
 typedef struct Obj {
     ObjField *fields;
     size_t field_count;
+    ObjKind kind;
     Text name;
 } Obj;
 
 #define FIELD(offset, kind, name) { offset, kind, { name, sizeof(name)-1 } }
 #define OBJECT(title, name, ...) \
     static ObjField ObjField_##title[] = { __VA_ARGS__ };\
-    static Obj Obj_##title = { ObjField_##title, countof(ObjField_##title), { name, sizeof(name)-1 } }
+    static Obj Obj_##title = { ObjField_##title, countof(ObjField_##title), ObjKind_##title, { name, sizeof(name)-1 } }
 
 OBJECT(FighterCommonAttributes, "Fighter Common Attributes",
     FIELD(0x00, ObjKind_F32, "Walk initial speed"                                   ),
@@ -130,15 +134,24 @@ OBJECT(FighterCommonAttributes, "Fighter Common Attributes",
     FIELD(0x180, ObjKind_I32, "Weight independent throw flags"                       ),
 );
 
+OBJECT(FighterAction, "Fighter Action",
+    FIELD(0x00, ObjKind_String, "Action Name"),
+);
+
 OBJECT(FighterData, "Fighter Data",
     FIELD(0x00, ObjKind_FighterCommonAttributes, "Common Attributes"),
+    FIELD(0x0C, ObjKind_FighterActionTable, "Actions"),
+    // FIELD(0x14, ObjKind_ActionTable, "Demo Actions"),
 );
 
 Obj *obj_struct_from_kind[ObjKind_Count] = {
     NULL, // ObjKind_F32,
     NULL, // ObjKind_I32,
+    NULL, // ObjKind_String,
 
     &Obj_FighterData,
     &Obj_FighterCommonAttributes,
+    NULL, // FighterActionTable
+    &Obj_FighterAction,
 };
 
