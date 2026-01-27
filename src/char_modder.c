@@ -915,6 +915,21 @@ static void set_object_type(DatObject *object, Type *type) {
             // TODO
         }
     }
+    
+    if (type->populate_fn)
+        type->populate_fn(object, type);
+}
+
+static void populate_fighter_action_table(DatObject *object, Type *type) {
+    for (U32 offset = 0; offset < object->size; offset += Type_FighterAction.size) {
+        DatObject child = {
+            .container = object->container,
+            .type = &Type_FighterAction,
+            .ref = object->ref + offset,
+            .size = Type_FighterAction.size,
+        };
+        set_object_type(&child, &Type_FighterAction);
+    }
 }
 
 bool starts_with(Text text, Text prefix) {
@@ -1560,22 +1575,26 @@ static void modify_string(Ctx* ctx, UIR_Rect *v, DatObject *object, Text name) {
     modify_add_text(ctx, &row_v, text);
 }
 
+static U32 modify_get_scroll(Dat *dat, U32 max, U32 scale) {
+    U32 scroll = 0;
+    if (!dat->modify_scroll_handled) {
+        scroll = (U32)dat->modify_scroll * scale;
+        dat->modify_scroll_handled = true;
+        if (scroll > max) {
+            scroll = max;
+            dat->modify_scroll = (F32)(scroll / scale);
+        }
+    }
+    return scroll;
+}
+
 static void modify_fields(Ctx* ctx, UIR_Rect *v, DatObject *object, Text name) {
     (void)name;
 
     Type *type = object->type;
     
-    if (!object->container->modify_scroll_handled) {
-        object->container->modify_scroll_handled = true;
-        size_t scroll = (size_t)object->container->modify_scroll;
-        if (scroll > type->field_count) {
-            scroll = type->field_count;
-            object->container->modify_scroll = (F32)scroll;
-        }
-    }
-
-    // TODO: scrolling
-    for (size_t i = 0; i < type->field_count; ++i) {
+    size_t scroll = modify_get_scroll(object->container, (U32)type->field_count, 2);
+    for (size_t i = scroll; i < type->field_count; ++i) {
         if (v->y0 > v->y1) break;
 
         Field *field = &type->fields[i];
@@ -1603,17 +1622,8 @@ static void modify_fields(Ctx* ctx, UIR_Rect *v, DatObject *object, Text name) {
 static void modify_fighter_action_table(Ctx *ctx, UIR_Rect *v, DatObject *object, Text name) {
     (void)name;
     
-    U32 scroll = (U32)object->container->modify_scroll;
-    if (!object->container->modify_scroll_handled) {
-        object->container->modify_scroll_handled = true;
-        U32 count = object->size / Type_FighterAction.size;
-        if (scroll > count) {
-            scroll = count;
-            object->container->modify_scroll = (F32)scroll;
-        }
-    }
-
-    for (U32 offset = scroll * 0x18; offset < object->size; offset += Type_FighterAction.size) {
+    U32 scroll = modify_get_scroll(object->container, object->size, Type_FighterAction.size);
+    for (U32 offset = scroll; offset < object->size; offset += Type_FighterAction.size) {
         if (v->y0 > v->y1) break;
     
         DatObject sub_object = {
@@ -1626,6 +1636,80 @@ static void modify_fighter_action_table(Ctx *ctx, UIR_Rect *v, DatObject *object
         
         v->y0 += PAD_IN;
     }
+}
+
+typedef struct SubactionField {
+    U8 bit_start;
+    U8 bit_end;
+    bool is_signed;
+    Text name;
+} SubactionField;
+
+typedef struct Subaction {
+    U8 opcode;
+    U32 size;
+    Text name;
+    SubactionField *fields;
+    size_t field_count;
+} Subaction;
+
+#define SUBACTION(title, opcode, size, name, ...) \
+    static SubactionField SubactionField_##title[] = { __VA_ARGS__ };\
+    static Subaction Subaction_##title = { opcode, size, NAME(name), SubactionField_##title, countof(SubactionField_##title) }
+
+static Subaction Subaction_End = { 0, 1, NAME("End Subactions"), NULL, 0 };
+
+SUBACTION(SkipFrames, 0x1, 1, "Skip Frames",
+    { 6, 32, false, NAME("Frames") },
+);
+
+SUBACTION(WaitForFrame, 0x2, 1, "Wait for Frame",
+    { 6, 32, false, NAME("Frame") },
+);
+
+SUBACTION(LoopStart, 0x3, 1, "Loop Start",
+    { 6, 32, false, NAME("Iterations") },
+);
+
+static Subaction Subaction_LoopEnd = { 0x4, 1, NAME("Loop End"), NULL, 0 };
+
+SUBACTION(SubroutineCall, 0x5, 1, "Subroutine Call",
+    { 0, 32, false, NAME("Pointer") }, // TODO WTF!!! Isn't this where the opcode is stored???
+);
+
+static Subaction Subaction_SubroutineReturn = { 0x6, 1, NAME("Subroutine Return"), NULL, 0 };
+
+SUBACTION(GoTo, 0x7, 1, "Go To",
+    { 0, 32, false, NAME("Pointer") }, // TODO WTF!!! Isn't this where the opcode is stored???
+);
+
+// TODO: how is this different from Subaction_End?
+static Subaction Subaction_Finish = { 0x8, 1, NAME("Finish"), NULL, 0 };
+
+SUBACTION(BackgroundFlash, 0x9, 1, "Background Flash?",
+    { 6, 14, false, NAME("unk1") },
+    { 14, 32, false, NAME("unk2") },
+);
+
+SUBACTION(GFX, 0xA, 1, "GFX",
+    { 6, 14, false, NAME("Bone ID") },
+    { 14, 15, false, NAME("Unk1") },
+    { 15, 16, false, NAME("Destroy on state change") },
+    { 16, 17, false, NAME("Use some special bone") },
+    { 32, 48, false, NAME("GFX ID") },
+    { 48, 64, false, NAME("GFX variable") }, // purpose depends on the GFX id
+    
+    // These are in increments of 1/256 melee units
+    { 64, 80, true, NAME("Offset Z") },
+    { 80, 96, true, NAME("Offset Y") },
+    { 96, 112, true, NAME("Offset X") },
+    { 112, 128, false, NAME("Range Z") },
+    { 128, 144, false, NAME("Range Y") },
+    { 144, 160, false, NAME("Range X") },
+);
+
+static void modify_fighter_subactions(Ctx *ctx, UIR_Rect *v, DatObject *object, Text name) {
+    (void)name;
 }
 
 static void run_dat_modify(Ctx *ctx, UIR_Rect *v) {

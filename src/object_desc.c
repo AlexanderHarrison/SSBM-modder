@@ -1,5 +1,7 @@
 #define NAME(S) { S, sizeof(S)-1 }
 
+// Maybe modify and populate should be merged into an iterator?
+
 typedef void (*ModifyFn)(Ctx *ctx, UIR_Rect *v, DatObject *, Text name);
 
 static void modify_f32                 (Ctx *, UIR_Rect *, DatObject *, Text);
@@ -8,6 +10,11 @@ static void modify_hex32               (Ctx *, UIR_Rect *, DatObject *, Text);
 static void modify_string              (Ctx *, UIR_Rect *, DatObject *, Text);
 static void modify_fields              (Ctx *, UIR_Rect *, DatObject *, Text);
 static void modify_fighter_action_table(Ctx *, UIR_Rect *, DatObject *, Text);
+static void modify_fighter_subactions  (Ctx *, UIR_Rect *, DatObject *, Text);
+
+typedef void (*PopulateFn)(DatObject *, Type *);
+
+static void populate_fighter_action_table(DatObject *, Type *);
 
 typedef struct Field {
     U32 offset;
@@ -22,6 +29,7 @@ struct Type {
     U32 size; // zero = variable size
     Text name;
     ModifyFn modify_fn;
+    PopulateFn populate_fn;
 };
 
 static Type Type_F32 = {
@@ -53,7 +61,7 @@ static Type Type_String = {
 #define FIELD_PTR(offset, type, name) { offset, true, type, NAME(name) }
 #define TYPE(title, size, name, ...) \
     static Field Field_##title[] = { __VA_ARGS__ };\
-    static Type Type_##title = { Field_##title, countof(Field_##title), size, NAME(name), modify_fields }
+    static Type Type_##title = { Field_##title, countof(Field_##title), size, NAME(name), modify_fields, NULL }
 
 TYPE(FighterCommonAttributes, 0x184, "Fighter Common Attributes",
     FIELD(0x00, &Type_F32, "Walk initial speed"),
@@ -161,10 +169,16 @@ TYPE(FighterCommonAttributes, 0x184, "Fighter Common Attributes",
     FIELD(0x180, &Type_I32, "Weight independent throw flags"),
 );
 
+static Type Type_FighterSubactions = {
+    .name = NAME("Fighter Subactions"),
+    .modify_fn = modify_fighter_subactions,
+};
+
 TYPE(FighterAction, 0x18, "Fighter Action",
     FIELD(0x00, &Type_String, "Action name"),
     FIELD(0x04, &Type_I32, "Animation offset"),
     FIELD(0x08, &Type_I32, "Animation size"),
+    FIELD_PTR(0x0C, &Type_FighterSubactions, "Subactions"),
     FIELD(0x10, &Type_Hex32, "Flags"),
     // FIELD(0x14, &Type_I32, "Unknown"),
 );
@@ -172,6 +186,7 @@ TYPE(FighterAction, 0x18, "Fighter Action",
 static Type Type_FighterActionTable = {
     .name = NAME("Fighter Action Table"),
     .modify_fn = modify_fighter_action_table,
+    .populate_fn = populate_fighter_action_table,
 };
 
 TYPE(FighterData, 0x60, "Fighter Data",
