@@ -18,7 +18,7 @@ typedef struct Subaction {
     static Subaction Subaction_##title = { opcode, size, NAME(name), SubactionField_##title, countof(SubactionField_##title) }
 
 // 0x80005940
-static Subaction Subaction_End = { 0, 1, NAME("End Subactions"), NULL, 0 };
+static Subaction Subaction_End = { 0, 1, NAME("End"), NULL, 0 };
 
 // 0x8000594C
 SUBACTION(SkipFrames, 0x1, 1, "Skip Frames",
@@ -252,12 +252,12 @@ SUBACTION(SetHeldItemVisibility, 0x23, 1, "Set Held Item Visibility (?)",
 );
 
 // ftAction_80071F78
-SUBACTION(SetUnknownInvisibility, 0x24, 1, "Set Head Item Visibility (?)",
+SUBACTION(SetHeadItemInvisibility, 0x24, 1, "Set Head Item Visibility (?)",
     { 6, 32, false, NAME("Value (?)") },
 );
 
 // ftAction_80071FA0
-SUBACTION(SetUnknownInvisibility, 0x25, 1, "Set Character Visibility (?)",
+SUBACTION(SetCharacterInvisibility, 0x25, 1, "Set Character Visibility (?)",
     { 6, 32, false, NAME("Value (?)") },
 );
 
@@ -402,9 +402,71 @@ SUBACTION(UnkSmashVibrate, 0x39, 1, "Unknown Smash Vibrate (?)",
 );
 
 // ftAction_80073118
-SUBACTION(UnkWindGFX, 0x40, 4, "Unknown Wind GFX (?)",
+SUBACTION(UnkWindGFX, 0x3A, 4, "Unknown Wind GFX (?)",
     { 6, 32, false, NAME("Unk 1") },
     { 32, 64, false, NAME("Unk 2") },
     { 64, 96, false, NAME("Unk 3") },
     { 96, 128, false, NAME("Unk 4") },
 );
+
+Subaction *subaction_lookup[] = {
+    &Subaction_End,
+    &Subaction_SkipFrames,
+    &Subaction_WaitForFrame,
+    &Subaction_LoopStart,
+    &Subaction_LoopEnd,
+    &Subaction_SubroutineCall,
+    &Subaction_SubroutineReturn,
+    &Subaction_GoTo,
+    &Subaction_Finish,
+    &Subaction_BackgroundFlash,
+    &Subaction_GFX,
+    &Subaction_CreateHitbox,
+    &Subaction_AdjustHitboxDamage,
+    &Subaction_AdjustHitboxSize,
+    &Subaction_AdjustHitboxInteraction,
+    &Subaction_RemoveHitbox,
+    &Subaction_RemoveAllHitboxes,
+    &Subaction_PlaySFX,
+    &Subaction_PlaySmashAttackSFX,
+    &Subaction_SetFlag,
+    &Subaction_ReverseDirection,
+    &Subaction_ThrowFlag1,
+    &Subaction_ThrowFlag2,
+    &Subaction_StartIASA,
+    &Subaction_ThrowFlag3,
+    &Subaction_SetJumpState,
+    &Subaction_SetHurtboxState1,
+    &Subaction_SetHurtboxState2,
+    &Subaction_SetBoneState,
+    &Subaction_EnableJabFollowup,
+    &Subaction_SetRapidJabFlag,
+    &Subaction_ChangeModelState,
+    &Subaction_ResetModelStates,
+    &Subaction_HideModels,
+    &Subaction_Throw,
+    &Subaction_SetHeldItemVisibility,
+    &Subaction_SetHeadItemInvisibility,
+    &Subaction_SetCharacterInvisibility,
+    &Subaction_RandomSFX,
+    &Subaction_UnknownSFX,
+    &Subaction_AnimateTexture,
+    &Subaction_AnimateModel,
+    &Subaction_ChangeParasolItemState,
+    &Subaction_Rumble1,
+    &Subaction_Rumble2,
+    &Subaction_Sword,
+    &Subaction_StartColourAnimation,
+    &Subaction_RemoveColourAnimation,
+    &Subaction_SetShadowVisibility,
+    &Subaction_SetSwordTrail,
+    &Subaction_SetBonePhysics,
+    &Subaction_SelfDamage,
+    &Subaction_UnknownInverseKinematics,
+    &Subaction_SetHasModelAddition,
+    &Subaction_Footstep,
+    &Subaction_UnkSoundAndGFX,
+    &Subaction_SmashAttackChargePoint,
+    &Subaction_UnkSmashVibrate,
+    &Subaction_UnkWindGFX,
+};

@@ -1511,6 +1511,7 @@ static void modify_add_text(Ctx *ctx, UIR_Rect *v, Text text) {
     text_v.x0 += PAD_IN;
     text_v.y1 -= 4;
     add_text(ctx, ctx->font_small, &text_v, text, ctx->colour_fg);
+    v->x0 = text_v.x0;
 }
 
 static bool modify_text_input(Ctx *ctx, UIR_Rect *v, Text input, Text name, U64 id) {
@@ -1640,8 +1641,78 @@ static void modify_fighter_action_table(Ctx *ctx, UIR_Rect *v, DatObject *object
 
 #include "subaction_desc.c"
 
+static void add_subaction_field(Ctx *ctx, UIR_Rect *v, Dat *dat, DatRef subaction_ref, SubactionField *field) {
+    UIR_Rect row_v = modify_row(v);
+
+    U32 word = field->bit_start / 32;
+    U32 bit_start = field->bit_start % 32;
+    U32 bit_end = field->bit_end % 32;
+
+    U32 subaction_data;
+    DAT_RET ret = dat_obj_read_u32(&dat->file, subaction_ref + word*4, &subaction_data);
+    if (ret != DAT_SUCCESS) {
+        modify_add_text(ctx, &row_v, TEXT("Could not read subaction!"));
+        return;
+    }
+    
+    // Cast as U64 to avoid UB shift by 32
+    U64 field_data = word;
+    U64 field_mask = (1ull << (bit_end-bit_start)) - 1;
+    U64 field_shift = (word+1)*32 - bit_end;
+    field_data >>= field_shift;
+    field_data &= field_mask;
+    
+    char buf[32];
+    Text text;
+    if (!field->is_signed) {
+        text = u32_str(buf, (U32)field_data);
+    } else {
+        // sign extend
+        U64 highest_bit = field_data >> (bit_end-bit_start-1);
+        U64 sign_mask = (~field_mask) * highest_bit;
+        field_data |= sign_mask;
+
+        text = i32_str(buf, (I32)field_data);
+    }
+
+    modify_add_text(ctx, &row_v, field->name);
+    modify_add_text(ctx, &row_v, text);
+}
+
 static void modify_fighter_subactions(Ctx *ctx, UIR_Rect *v, DatObject *object, Text name) {
-    (void)name;
+    DatRef subaction_ref = object->ref;
+    
+    for (;;) {
+        if (subaction_ref >= object->ref + object->size) break;
+
+        U32 subaction_data;
+        DAT_RET ret = dat_obj_read_u32(&object->container->file, subaction_ref, &subaction_data);
+        if (ret != DAT_SUCCESS) {
+            printf("- INVALID SUBACTION - CAN'T READ!\n");
+            break;
+        } 
+
+        Subaction *subaction;
+        U32 subaction_opcode = subaction_data >> 26;
+        if (subaction_opcode < countof(subaction_lookup)) {
+            subaction = subaction_lookup[subaction_opcode];
+            subaction_ref += subaction->size * 4;
+        } else {
+            printf("- INVALID SUBACTION!\n");
+            subaction_ref += 4;
+            continue;
+        }
+        
+        UIR_Rect row_v = modify_row(v);
+        modify_add_text(ctx, &row_v, subaction->name);
+        
+        for (size_t subaction_i = 0; subaction_i < subaction->field_count; ++subaction_i) {
+            SubactionField *field = &subaction->fields[subaction_i];
+            add_subaction_field(ctx, v, &object->container->file, subaction_ref, field);
+        }
+        
+        if (subaction_opcode == 0) break;
+    }
 }
 
 static void run_dat_modify(Ctx *ctx, UIR_Rect *v) {
