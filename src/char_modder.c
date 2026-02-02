@@ -195,6 +195,7 @@ typedef struct Ctx {
 
     F32 window_w, window_h;
     F32 mouse_x, mouse_y;
+    F32 mouse_prev_x, mouse_prev_y;
     
     U32 mouse_pressed;
     U32 mouse_down;
@@ -218,6 +219,13 @@ typedef struct Ctx {
 
     RGFW_mouseIcons cursor_icon_prev;
 } Ctx;
+
+static F32 ctx_take_scroll(Ctx *ctx) {
+    // set to zero so scroll is never used multiple times per frame.
+    F32 scroll = ctx->mouse_scroll;
+    ctx->mouse_scroll = 0;
+    return scroll;
+}
 
 // ---------------------------
 // UI stuff
@@ -336,11 +344,12 @@ static void add_text_c(Ctx *ctx, FontSize *font, UIR_Rect *r, Text text, RGBA co
     add_text(ctx, font, &v, text, colour);
 }
 
-static inline bool rect_contains_mouse(Ctx *ctx, UIR_Rect *r) {
-    F32 mx = ctx->mouse_x;
-    F32 my = ctx->mouse_y;
-    UIR_Rect rect = *r;
-    return rect.x0 <= mx && mx <= rect.x1 && rect.y0 <= my && my <= rect.y1;
+static inline bool rect_contains_point(UIR_Rect *v, F32 x, F32 y) {
+    return v->x0 <= x && x <= v->x1 && v->y0 <= y && y <= v->y1;
+}
+
+static inline bool rect_contains_mouse(Ctx *ctx, UIR_Rect *v) {
+    return rect_contains_point(v, ctx->mouse_x, ctx->mouse_y);
 }
 
 static U32 run_button(Ctx *ctx, UIR_Rect *r) {
@@ -390,6 +399,42 @@ static U32 add_text_button(Ctx *ctx, UIR_Rect *r, Text text) {
     return flags;
 }
 
+#define Drag_Hovered   (1u << 0)
+#define Drag_Dragging  (1u << 1)
+#define Drag_U (1u << 2)
+#define Drag_L (1u << 3)
+#define Drag_D (1u << 4)
+#define Drag_R (1u << 5)
+
+static U32 run_draggable(Ctx *ctx, UIR_Rect *r) {
+    bool contained_now = rect_contains_point(r, ctx->mouse_x, ctx->mouse_y);
+    bool contained_prev = rect_contains_point(r, ctx->mouse_prev_x, ctx->mouse_prev_y);
+    bool mouse_down = ctx->mouse_down & MouseButton_L;
+    
+    U32 flags = 0;
+    if (contained_now)
+        flags |= Drag_Hovered;
+    
+    if (mouse_down && (contained_now || contained_prev))
+        flags |= Drag_Dragging;
+    
+    if (mouse_down && !contained_now && contained_prev) {
+        if (ctx->mouse_y < r->y0) flags |= Drag_U;
+        if (ctx->mouse_x < r->x0) flags |= Drag_L;
+        if (ctx->mouse_y > r->y1) flags |= Drag_D;
+        if (ctx->mouse_x > r->x1) flags |= Drag_R;
+    }
+
+    if (flags & Drag_Hovered) {
+        if (flags & Drag_Dragging)
+            ctx->cursor_icon = RGFW_mouseResizeAll;
+        else
+            ctx->cursor_icon = RGFW_mousePointingHand;
+    }
+
+    return flags;
+}
+
 static void add_bg_rect(Ctx *ctx, UIR_Rect *v) {
     ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
         .type = UIR_DRAW_SHAPE_RECT,
@@ -399,7 +444,7 @@ static void add_bg_rect(Ctx *ctx, UIR_Rect *v) {
     }};
 }
 
-void small_memmove(char *dst, char *src, size_t size) {
+static void small_memmove(U8 *dst, U8 *src, size_t size) {
     if (dst < src) {
         for (size_t i = 0; i < size; ++i)
             dst[i] = src[i];
@@ -407,6 +452,11 @@ void small_memmove(char *dst, char *src, size_t size) {
         for (size_t i = 0; i < size; ++i)
             dst[size - i - 1] = src[size - i - 1];
     }
+}
+
+static void small_memcpy(U8 *dst, U8 *src, size_t size) {
+    for (size_t i = 0; i < size; ++i)
+        dst[i] = src[i];
 }
 
 // returns true if the text has changed and places modified text in focus_data.text_input.
@@ -515,8 +565,8 @@ static bool run_text_input(Ctx *ctx, UIR_Rect *v, U64 focus_hash, Text text) {
     
                     if (ip->len < countof(ip->buf)) {
                         small_memmove(
-                            &ip->buf[ip->cursor + 1],
-                            &ip->buf[ip->cursor],
+                            (U8*)&ip->buf[ip->cursor + 1],
+                            (U8*)&ip->buf[ip->cursor],
                             ip->len - ip->cursor
                         );
                         ip->len++;
@@ -529,8 +579,8 @@ static bool run_text_input(Ctx *ctx, UIR_Rect *v, U64 focus_hash, Text text) {
                 if (ip->cursor) {
                     if (!ctrl) {
                         small_memmove(
-                            &ip->buf[ip->cursor - 1],
-                            &ip->buf[ip->cursor],
+                            (U8*)&ip->buf[ip->cursor - 1],
+                            (U8*)&ip->buf[ip->cursor],
                             ip->len - ip->cursor
                         );
                         ip->len--;
@@ -538,8 +588,8 @@ static bool run_text_input(Ctx *ctx, UIR_Rect *v, U64 focus_hash, Text text) {
                         return true;
                     } else {
                         small_memmove(
-                            &ip->buf[0],
-                            &ip->buf[ip->cursor],
+                            (U8*)&ip->buf[0],
+                            (U8*)&ip->buf[ip->cursor],
                             ip->len - ip->cursor
                         );
                         ip->len -= ip->cursor;
@@ -703,6 +753,20 @@ static U32 str_hex(char *buf, size_t len) {
     return n;
 }
 
+static U32 str_u32(char *buf, size_t len) {
+    U32 n = 0;
+    for (;;) {
+        if (len == 0)
+            break;
+        char c = *buf;
+        buf++;
+        len--;
+        if ('0' <= c && c <= '9')
+            n = n * 10 + (U32)(c - '0');
+    }
+    return n;
+}
+
 static I32 str_i32(char *buf, size_t len) {
     if (len == 0) return 0;
     I32 sign = 1;
@@ -711,18 +775,8 @@ static I32 str_i32(char *buf, size_t len) {
         buf++;
         len--;
     }
-    
-    I32 n = 0;
-    for (;;) {
-        if (len == 0)
-            break;
-        char c = *buf;
-        buf++;
-        len--;
-        if ('0' <= c && c <= '9')
-            n = n * 10 + (I32)(c - '0');
-    }
-    
+
+    I32 n = (I32)str_u32(buf, len);
     n *= sign;
     return n;
 }
@@ -855,10 +909,11 @@ struct Dat {
     DatFile file;
     DatObject *parsed_objects;
     DatRef selected_object_ref;
-    F32 hexedit_scroll;
-    F32 tree_scroll;
-    F32 modify_scroll;
-    bool modify_scroll_handled;
+    I32 hexedit_scroll;
+    I32 tree_scroll;
+    I32 modify_scroll;
+    bool modify_scroll_used; // set after modify_scroll used - prevent recursed modify_* fns from using it
+    U64 modify_open[4];
     char *load_path;
     char *save_path;
 };
@@ -1031,13 +1086,31 @@ static void set_selected_object(Dat *dat, DatRef object_ref) {
     dat->selected_object_ref = object_ref;
     dat->hexedit_scroll = 0;
     dat->modify_scroll = 0;
+    for (size_t i = 0; i < countof(dat->modify_open); ++i)
+        dat->modify_open[i] = 0;
 }
 
-static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, F32 *scroll_left, U32 offset_in_parent, DatRef ref) {
+static void modify_toggle_open(Dat *dat, size_t i) {
+    if (i > sizeof(dat->modify_open)*8)
+        return;
+    size_t idx = i / 64;
+    size_t bit = i % 64;
+    dat->modify_open[idx] ^= (1ull << bit);
+}
+
+static bool modify_is_open(Dat *dat, size_t i) {
+    if (i > sizeof(dat->modify_open)*8)
+        return true;
+    size_t idx = i / 64;
+    size_t bit = i % 64;
+    return dat->modify_open[idx] & (1ull << bit);
+}
+
+static void add_object(Ctx *ctx, UIR_Rect *v, Dat *dat, I32 *scroll_left, U32 offset_in_parent, DatRef ref) {
     if (v->x0 > v->x1) return;
     if (v->y0 > v->y1) return;
     
-    F32 local_scroll = *scroll_left;
+    I32 local_scroll = *scroll_left;
     bool shown = *scroll_left <= 0;
     *scroll_left -= 1;
     
@@ -1191,7 +1264,7 @@ static void run_open_dats(Ctx *ctx, UIR_Rect *v) {
     add_bg_rect(ctx, &obj_tree_v);
     
     if (rect_contains_mouse(ctx, &obj_tree_v)) {
-        dat->tree_scroll -= ctx->mouse_scroll * 2;
+        dat->tree_scroll -= (I32)ctx_take_scroll(ctx) * 2;
         if (dat->tree_scroll < 0) dat->tree_scroll = 0;
     }
 
@@ -1199,7 +1272,7 @@ static void run_open_dats(Ctx *ctx, UIR_Rect *v) {
         UIR_Rect label_v = rect_split_u(&obj_tree_v, 50.f, PAD_IN);
         add_text_c(ctx, ctx->font_large, &label_v, TEXT("Object Tree"), ctx->colour_fg);
         
-        F32 tree_scroll = dat->tree_scroll;
+        I32 tree_scroll = dat->tree_scroll;
 
         for (U32 root_i = 0; root_i < dat->file.root_count; ++root_i) {
             UIR_Rect name_v = rect_split_u(&obj_tree_v, 40.f, PAD_IN);
@@ -1227,11 +1300,12 @@ static void run_dat_hexedit(Ctx *ctx, UIR_Rect *v) {
     }
     
     if (rect_contains_mouse(ctx, &hex_v))
-        dat->hexedit_scroll -= ctx->mouse_scroll;
+        dat->hexedit_scroll -= (I32)ctx_take_scroll(ctx);
     if (dat->hexedit_scroll < 0)
         dat->hexedit_scroll = 0;
-    if (dat->hexedit_scroll > object_slice.size / 0x20)
-        dat->hexedit_scroll = (F32)(object_slice.size / 0x20);
+    I32 max = (I32)(object_slice.size / 0x20); 
+    if (dat->hexedit_scroll > max)
+        dat->hexedit_scroll = max;
     U32 object_ref = (U32)dat->hexedit_scroll * 0x20;
 
     UIR_Rect label_v = rect_split_u(&hex_v, 50.f, PAD_IN);
@@ -1506,18 +1580,18 @@ static UIR_Rect modify_row(UIR_Rect *v) {
     return rect_split_u(v, 20.f, PAD_IN);
 }
 
-static void modify_add_text(Ctx *ctx, UIR_Rect *v, Text text) {
+static void modify_add_text(Ctx *ctx, UIR_Rect *v, Text text, RGBA colour) {
     UIR_Rect text_v = *v;
     text_v.x0 += PAD_IN;
     text_v.y1 -= 4;
-    add_text(ctx, ctx->font_small, &text_v, text, ctx->colour_fg);
+    add_text(ctx, ctx->font_small, &text_v, text, colour);
     v->x0 = text_v.x0;
 }
 
 static bool modify_text_input(Ctx *ctx, UIR_Rect *v, Text input, Text name, U64 id) {
     UIR_Rect row_v = modify_row(v);
     UIR_Rect input_v = rect_split_l(&row_v, 80.f, PAD_IN);
-    modify_add_text(ctx, &row_v, name);
+    modify_add_text(ctx, &row_v, name, ctx->colour_fg);
     return run_text_input(ctx, &input_v, id, input);
 }
 
@@ -1573,17 +1647,17 @@ static void modify_string(Ctx* ctx, UIR_Rect *v, DatObject *object, Text name) {
     } else {
         text = TEXT("Bad pointer!");
     }
-    modify_add_text(ctx, &row_v, text);
+    modify_add_text(ctx, &row_v, text, ctx->colour_fg);
 }
 
 static U32 modify_get_scroll(Dat *dat, U32 max, U32 scale) {
     U32 scroll = 0;
-    if (!dat->modify_scroll_handled) {
+    if (!dat->modify_scroll_used) {
+        dat->modify_scroll_used = true;
         scroll = (U32)dat->modify_scroll * scale;
-        dat->modify_scroll_handled = true;
         if (scroll > max) {
             scroll = max;
-            dat->modify_scroll = (F32)(scroll / scale);
+            dat->modify_scroll = (I32)(scroll / scale);
         }
     }
     return scroll;
@@ -1642,21 +1716,20 @@ static void modify_fighter_action_table(Ctx *ctx, UIR_Rect *v, DatObject *object
 #include "subaction_desc.c"
 
 static void add_subaction_field(Ctx *ctx, UIR_Rect *v, Dat *dat, DatRef subaction_ref, SubactionField *field) {
-    UIR_Rect row_v = modify_row(v);
-
     U32 word = field->bit_start / 32;
-    U32 bit_start = field->bit_start % 32;
-    U32 bit_end = field->bit_end % 32;
+    U32 bit_start = field->bit_start;
+    U32 bit_end = field->bit_end;
 
     U32 subaction_data;
     DAT_RET ret = dat_obj_read_u32(&dat->file, subaction_ref + word*4, &subaction_data);
     if (ret != DAT_SUCCESS) {
-        modify_add_text(ctx, &row_v, TEXT("Could not read subaction!"));
+        UIR_Rect row_v = modify_row(v);
+        modify_add_text(ctx, &row_v, TEXT("Could not read subaction!"), ctx->colour_red);
         return;
     }
-    
+
     // Cast as U64 to avoid UB shift by 32
-    U64 field_data = word;
+    U64 field_data = subaction_data;
     U64 field_mask = (1ull << (bit_end-bit_start)) - 1;
     U64 field_shift = (word+1)*32 - bit_end;
     field_data >>= field_shift;
@@ -1664,25 +1737,41 @@ static void add_subaction_field(Ctx *ctx, UIR_Rect *v, Dat *dat, DatRef subactio
     
     char buf[32];
     Text text;
-    if (!field->is_signed) {
-        text = u32_str(buf, (U32)field_data);
-    } else {
+    if (field->is_signed) {
         // sign extend
         U64 highest_bit = field_data >> (bit_end-bit_start-1);
         U64 sign_mask = (~field_mask) * highest_bit;
         field_data |= sign_mask;
-
         text = i32_str(buf, (I32)field_data);
+    } else {
+        text = u32_str(buf, (U32)field_data);
     }
 
-    modify_add_text(ctx, &row_v, field->name);
-    modify_add_text(ctx, &row_v, text);
+    if (modify_text_input(ctx, v, text, field->name, ((U64)subaction_ref << 32) | field->bit_start)) {
+        U64 new_data;
+        if (field->is_signed) {
+            new_data = (U64)(U32)str_i32(ctx->focus_data.text_input.buf, ctx->focus_data.text_input.len);
+        } else {
+            new_data = (U64)str_u32(ctx->focus_data.text_input.buf, ctx->focus_data.text_input.len);
+        }
+        
+        U64 new_subaction_data = subaction_data;
+        new_subaction_data &= ~(field_mask << field_shift);
+        new_subaction_data |= (new_data & field_mask) << field_shift;
+
+        dat_obj_write_u32(&dat->file, subaction_ref + word*4, (U32)new_subaction_data);
+    };
 }
 
 static void modify_fighter_subactions(Ctx *ctx, UIR_Rect *v, DatObject *object, Text name) {
     DatRef subaction_ref = object->ref;
     
-    for (;;) {
+    U32 scroll = modify_get_scroll(object->container, 999999, 1);
+    
+    I32 move_direction = 0;
+    size_t move_subaction_i = 0;
+    
+    for (size_t subaction_i = 0;; ++subaction_i) {
         if (subaction_ref >= object->ref + object->size) break;
 
         U32 subaction_data;
@@ -1696,22 +1785,113 @@ static void modify_fighter_subactions(Ctx *ctx, UIR_Rect *v, DatObject *object, 
         U32 subaction_opcode = subaction_data >> 26;
         if (subaction_opcode < countof(subaction_lookup)) {
             subaction = subaction_lookup[subaction_opcode];
-            subaction_ref += subaction->size * 4;
         } else {
             printf("- INVALID SUBACTION!\n");
             subaction_ref += 4;
             continue;
         }
         
-        UIR_Rect row_v = modify_row(v);
-        modify_add_text(ctx, &row_v, subaction->name);
+        if (scroll == 0) {
+            UIR_Rect row_v = modify_row(v);
+            if (rect_contains_mouse(ctx, &row_v)) {
+                ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+                    .type = UIR_DRAW_SHAPE_RECT,
+                    .rect = row_v,
+                    .fill_colour = ctx->colour_bg,
+                }};
+            }
+
+            F32 row_height = row_v.y1 - row_v.y0;
+            UIR_Rect move_v = rect_split_l(&row_v, row_height, PAD_IN);
+            ctx->drawcmds[ctx->drawcmd_count++] = (UIR_DrawCmd) { .shape = {
+                .type = UIR_DRAW_SHAPE_RECT,
+                .rect = move_v,
+                .outline_colour = ctx->colour_red,
+                .outline_radius = 1,
+                .corner_radius = row_height / 2,
+            }};
+            
+            U32 drag_flags = run_draggable(ctx, &move_v);
+            if (drag_flags & Drag_D) {
+                move_direction = 1;
+                move_subaction_i = subaction_i;
+            } else if (drag_flags & Drag_U) {
+                move_direction = -1;
+                move_subaction_i = subaction_i;
+            }
+
+            U32 flags = run_button(ctx, &row_v);
+            if (flags & Button_Pressed)
+                modify_toggle_open(object->container, subaction_i);
+            
+            RGBA colour = modify_is_open(object->container, subaction_i) ? ctx->colour_green : ctx->colour_fg;
+            modify_add_text(ctx, &row_v, subaction->name, colour);
+        } else {
+            scroll--;
+        }
+
+        if (modify_is_open(object->container, subaction_i)) {
+            for (size_t field_i = 0; field_i < subaction->field_count; ++field_i) {
+                if (scroll == 0) {
+                    if (v->y0 > v->y1) break;
+                    SubactionField *field = &subaction->fields[field_i];
+                    add_subaction_field(ctx, v, object->container, subaction_ref, field);
+                } else {
+                    scroll--;
+                }
+            }
+        }
+
+        subaction_ref += subaction->size * 4;
+        if (subaction_opcode == 0) break;
+    }
+    
+    if (move_direction) {
+        subaction_ref = object->ref;
         
-        for (size_t subaction_i = 0; subaction_i < subaction->field_count; ++subaction_i) {
-            SubactionField *field = &subaction->fields[subaction_i];
-            add_subaction_field(ctx, v, &object->container->file, subaction_ref, field);
+        DatRef move_dst;
+        DatRef move_src;
+        U32 move_dst_size;
+        U32 move_src_size;
+        
+        bool dst_found = false;
+        bool src_found = false;
+
+        for (size_t subaction_i = 0;; ++subaction_i) {
+            if (subaction_ref >= object->ref + object->size) break;
+            
+            U32 subaction_data;
+            dat_obj_read_u32(&object->container->file, subaction_ref, &subaction_data);
+            U32 subaction_opcode = subaction_data >> 26;
+            Subaction *subaction = subaction_lookup[subaction_opcode];
+            
+            if (move_direction == 1 && subaction_i - 1 == move_subaction_i) {
+                move_dst = subaction_ref;
+                move_dst_size = subaction->size * 4;
+                dst_found = true;
+            }
+            
+            if (move_direction == -1 && subaction_i + 1 == move_subaction_i) {
+                move_dst = subaction_ref;
+                move_dst_size = subaction->size * 4;
+                dst_found = true;
+            }
+            
+            if (subaction_i == move_subaction_i) {
+                move_src = subaction_ref;
+                move_src_size = subaction->size * 4;
+                src_found = true;
+            }
+
+            subaction_ref += subaction->size * 4;
+            if (subaction_opcode == 0) break;
         }
         
-        if (subaction_opcode == 0) break;
+        if (dst_found && src_found) {
+            small_memcpy(scratch, &object->container->file.data[move_dst], move_dst_size);
+            small_memmove(&object->container->file.data[move_dst], &object->container->file.data[move_src], move_src_size);
+            small_memcpy(&object->container->file.data[move_src + move_src_size], scratch, move_dst_size);
+        }
     }
 }
 
@@ -1719,7 +1899,7 @@ static void run_dat_modify(Ctx *ctx, UIR_Rect *v) {
     Dat *dat = &open_dats[0]; // TEMP
     
     if (rect_contains_mouse(ctx, v)) {
-        dat->modify_scroll -= ctx->mouse_scroll;
+        dat->modify_scroll -= (I32)ctx_take_scroll(ctx);
         if (dat->modify_scroll < 0) dat->modify_scroll = 0;
     }
     
@@ -1742,7 +1922,7 @@ static void init_char_modder(Ctx *ctx) {
 
 static void run_char_modder(Ctx *ctx) {
     for (U32 i = 0; i < open_dat_count; ++i)
-        open_dats[i].modify_scroll_handled = false;
+        open_dats[i].modify_scroll_used = false;
 
     UIR_Rect v = { 0, 0, ctx->window_w, ctx->window_h };
     if (open_dat_count == 0)
@@ -1862,6 +2042,9 @@ int main(void) {
         ctx->raw_key_press_count = 0;
         ctx->drawcmd_count = 0;
         
+        ctx->mouse_prev_x = ctx->mouse_x;
+        ctx->mouse_prev_y = ctx->mouse_y;
+        
         bool blit = false;
         while (RGFW_window_checkEvent(ctx->win, &event)) {
             if (event.type == RGFW_quit) {
@@ -1885,7 +2068,7 @@ int main(void) {
             } else if (event.type == RGFW_mouseButtonReleased) {
                 ctx->mouse_down &= ~(1u << event.button.value);
             } else if (event.type == RGFW_mouseScroll) {
-                ctx->mouse_scroll = event.scroll.y;
+                ctx->mouse_scroll += event.scroll.y;
             } else if (event.type == RGFW_mousePosChanged) {
                 ctx->mouse_x = (F32)event.mouse.x;
                 ctx->mouse_y = (F32)event.mouse.y;
